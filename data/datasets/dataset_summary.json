@@ -1,0 +1,19 @@
+{
+  "rows": 1000,
+  "columns": [
+    "record_id",
+    "exposure",
+    "control_weakness",
+    "purpose_concern",
+    "control_gap",
+    "risk_score",
+    "risk_label"
+  ],
+  "label_counts": {
+    "High": 427,
+    "Moderate": 417,
+    "Critical": 90,
+    "Low": 66
+  },
+  "note": "Synthetic, formula-derived labels; not ground truth."
+}

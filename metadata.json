@@ -1,0 +1,8 @@
+{
+  "name": "PrivacyShield",
+  "description": "Personal privacy risk awareness, data inventory, and AI privacy assistant.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "id": "/",
+  "name": "PrivacyShield",
+  "short_name": "PrivShield",
+  "description": "Personal privacy vault, threat scanner, and AI cybersecurity assistant.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#090f1a",
+  "theme_color": "#090f1a",
+  "categories": ["security", "utilities", "productivity"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Open Privacy Vault",
+      "short_name": "Vault",
+      "description": "View and manage encrypted personal data records",
+      "url": "/?tab=vault",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Run Security Tools",
+      "short_name": "Tools",
+      "description": "Scan phishing messages, PII exposure, and breaches",
+      "url": "/?tab=tools",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Ask AI Privacy Assistant",
+      "short_name": "AI Help",
+      "description": "Get multilingual voice and chat cybersecurity advice",
+      "url": "/?tab=assistant",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

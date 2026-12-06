@@ -1,0 +1,29 @@
+[
+  {
+    "id": "demo-1",
+    "category": "Contact information",
+    "service": "Sample learning portal",
+    "purpose": "Account communication",
+    "shared": true,
+    "protection": "MFA enabled",
+    "createdAt": "2026-11-12"
+  },
+  {
+    "id": "demo-2",
+    "category": "Location preference",
+    "service": "Sample map app",
+    "purpose": "Local recommendations",
+    "shared": true,
+    "protection": "Permission review needed",
+    "createdAt": "2026-11-18"
+  },
+  {
+    "id": "demo-3",
+    "category": "Profile details",
+    "service": "Sample community forum",
+    "purpose": "Public profile",
+    "shared": false,
+    "protection": "Visibility limited",
+    "createdAt": "2026-11-22"
+  }
+]

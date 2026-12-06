@@ -1,0 +1,192 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile, preferences, and completed checklist steps owned by the signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "workspace": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "goal": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "reviewReminders": { "type": "boolean" },
+        "weeklyScanNudge": { "type": "boolean" },
+        "strictSharingAlerts": { "type": "boolean" },
+        "completedSteps": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "name", "email", "workspace", "goal",
+        "reviewReminders", "weeklyScanNudge", "strictSharingAlerts",
+        "completedSteps", "createdAt", "updatedAt"
+      ]
+    },
+    "InventoryRecord": {
+      "title": "InventoryRecord",
+      "description": "A single synthetic data-sharing inventory entry stored in the user's private vault, supporting AES-256-GCM field-level encryption.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "service": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "purpose": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "shared": { "type": "boolean" },
+        "protection": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "encrypted": { "type": "boolean" },
+        "createdDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "category", "service", "purpose",
+        "shared", "protection", "encrypted", "createdDate", "createdAt", "updatedAt"
+      ]
+    },
+    "AssessmentHistory": {
+      "title": "AssessmentHistory",
+      "description": "Immutable privacy scan result snapshot saved in the user's history.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "score": { "type": "number" },
+        "level": { "type": "string", "enum": ["Low", "Moderate", "High", "Critical"] },
+        "inventoryCount": { "type": "number" },
+        "factors": { "type": "array" },
+        "recommendations": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "score", "level", "inventoryCount", "factors", "recommendations", "createdAt"]
+    },
+    "ChatHistoryEntry": {
+      "title": "ChatHistoryEntry",
+      "description": "Saved AI Privacy Assistant question and answer exchange.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "question": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "answer": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "riskLevel": { "type": "string", "enum": ["Low", "Moderate", "High", "Critical"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "question", "answer", "riskLevel", "createdAt"]
+    },
+    "UserSession": {
+      "title": "UserSession",
+      "description": "Zero-trust device and session tracking record owned by the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "device": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "browser": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "mfaVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "device", "browser", "status", "mfaVerified", "createdAt", "updatedAt"]
+    },
+    "SecurityAlert": {
+      "title": "SecurityAlert",
+      "description": "Real-time security alert notification for the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "severity": { "type": "string", "enum": ["Low", "Moderate", "High", "Critical"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "acknowledged": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "severity", "category", "title", "detail", "acknowledged", "createdAt", "updatedAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable security audit and activity log entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "device": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "status": { "type": "string", "enum": ["success", "warning", "blocked"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "action", "category", "detail", "device", "status", "createdAt"]
+    },
+    "OrgMember": {
+      "title": "OrgMember",
+      "description": "Admin-managed organization member security profile and role.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "role": { "type": "string", "enum": ["Admin", "Analyst", "Member"] },
+        "department": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "mfaEnabled": { "type": "boolean" },
+        "riskScore": { "type": "number" },
+        "status": { "type": "string", "enum": ["Active", "Suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "email", "role", "department", "mfaEnabled", "riskScore", "status", "createdAt", "updatedAt"]
+    },
+    "OrgIncident": {
+      "title": "OrgIncident",
+      "description": "Admin-managed organization security incident report.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "severity": { "type": "string", "enum": ["Low", "Moderate", "High", "Critical"] },
+        "status": { "type": "string", "enum": ["Open", "Investigating", "Resolved"] },
+        "reportedBy": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "severity", "status", "reportedBy", "summary", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only private user profile, preferences, and checklist state."
+    },
+    "/users/{userId}/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryRecord" },
+      "description": "User's private vault of synthetic service data-sharing records with optional AES-256-GCM encryption."
+    },
+    "/users/{userId}/assessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/AssessmentHistory" },
+      "description": "User's immutable history of privacy risk scans."
+    },
+    "/users/{userId}/chatHistory/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatHistoryEntry" },
+      "description": "User's saved AI Assistant Q&A conversation history."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/UserSession" },
+      "description": "User's zero-trust device and session history."
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SecurityAlert" },
+      "description": "User's real-time security alerts."
+    },
+    "/users/{userId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "User's immutable security audit and activity logs."
+    },
+    "/orgMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/OrgMember" },
+      "description": "Admin-only organization user and role directory."
+    },
+    "/orgIncidents/{incidentId}": {
+      "schema": { "$ref": "#/entities/OrgIncident" },
+      "description": "Admin-only organization security incident reports."
+    }
+  }
+}

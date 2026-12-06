@@ -1,0 +1,7 @@
+pattern,educational_recommendation
+High sharing exposure,Review optional data sharing and remove categories that are not needed.
+Weak account controls,Enable MFA where available and use unique passwords.
+Unclear purpose,Record a clear purpose and periodically review whether it remains necessary.
+Public profile exposure,Review profile visibility and remove information that does not need to be public.
+Unreviewed permissions,Review app permissions and revoke access that is no longer required.
+Low observed risk,Continue periodic reviews; a low score is not a guarantee of safety.

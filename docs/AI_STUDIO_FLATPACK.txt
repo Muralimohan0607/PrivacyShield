@@ -1,0 +1,1806 @@
+=== FILE: .env.example ===
+# Optional: add a Gemini API key in the server environment only.
+# Never put this value in frontend code or commit a real key.
+GEMINI_API_KEY=
+PORT=8787
+
+=== END FILE ===
+
+=== FILE: .gitignore ===
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+.DS_Store
+
+=== END FILE ===
+
+=== FILE: README.md ===
+# PrivacyShield – AI-Powered Digital Identity & Privacy Protection
+
+A BE CSE academic starter MVP for privacy awareness and user-controlled privacy inventory.
+Includes a React dashboard, Express/TypeScript API, optional Gemini assistant, explainable
+risk scoring, and synthetic CSV datasets.
+
+## Important scope and safety
+- This is an educational prototype, not a production identity-protection or breach-detection service.
+- Use synthetic demo data only. Do not enter Aadhaar/PAN numbers, passwords, bank details,
+  private keys, medical records, or other sensitive information.
+- The assessment score is an educational indicator based on user-entered inventory metadata.
+  It is not a validated security score, legal compliance assessment, or breach prediction.
+- The optional Gemini assistant is general educational guidance, not legal advice.
+- Demo inventory storage is a local JSON file and is not multi-user secure storage.
+  Before any real pilot, replace it with authenticated per-user database access, migrations,
+  authorization tests, managed encryption keys, retention controls and a security review.
+
+## Tech stack
+- Frontend: React + TypeScript + Vite
+- Backend: Node.js + Express + TypeScript
+- AI assistant: Google Gemini API (server-side only; optional)
+- Risk scoring: transparent weighted rules
+- Research ML baseline: Python + pandas + scikit-learn
+- Dataset: 1,000 synthetic labeled rows plus mock inventory and recommendation examples
+
+## Run locally
+Requirements: Node.js 20+ and npm. Python 3.10+ is optional for the ML experiment.
+
+1. Install dependencies:
+   `npm install`
+2. Copy `.env.example` to `.env`.
+3. Optional: add your Gemini key to `.env` as `GEMINI_API_KEY=...`.
+   Keep it server-side. Never put it in React code or commit it.
+4. Start the app:
+   `npm run dev`
+5. Open the Vite URL printed in the terminal (normally http://localhost:5173).
+
+The API runs on port 8787. Health check: `http://localhost:8787/api/health`.
+
+## Optional ML experiment
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# macOS/Linux: source .venv/bin/activate
+pip install -r ml/requirements.txt
+python ml/train_model.py
+```
+This trains a baseline model using synthetic labels. Report the limitation clearly.
+
+## Google AI Studio Build mode
+Recommended workflow:
+1. Create a private GitHub repository and upload/push this project folder.
+2. Open Google AI Studio Build mode.
+3. Use the `+` menu and choose **Import from GitHub**; select the repository.
+4. Ask the Build agent to inspect the project and preserve the existing architecture.
+5. If you only want to use this ZIP as reference material, add the included
+   `docs/AI_STUDIO_BUILD_PROMPT.md` and `docs/AI_STUDIO_FOLLOWUP_PROMPTS.md` as context
+   and ask the agent to recreate the files in its workspace. Direct ZIP import behavior may vary.
+6. Add `GEMINI_API_KEY` using the server-side Secrets settings if the assistant is needed.
+7. Preview, test, and review all generated changes before deploying.
+
+Google AI Studio Build mode currently documents GitHub import, full-stack web app generation,
+server-side secrets and Cloud Run deployment. See:
+https://ai.google.dev/gemini-api/docs/aistudio-build-mode
+
+## Project files
+- `client/`: React frontend
+- `server/`: Express API and explainable scoring
+- `data/datasets/`: synthetic CSV datasets
+- `ml/`: optional scikit-learn training baseline
+- `docs/`: project prompt, follow-up prompts and implementation notes
+- `database/schema.sql`: proposed PostgreSQL schema for the next stage
+
+## Suggested next engineering milestones
+1. Add proper authentication (managed identity provider or audited auth library).
+2. Replace JSON demo store with PostgreSQL and per-user row-level authorization.
+3. Add database migrations, consent history and data export/deletion workflows.
+4. Add automated unit, integration, accessibility and security tests.
+5. Conduct a threat model and independent security review before any real users.
+
+=== END FILE ===
+
+=== FILE: client/src/App.tsx ===
+import { useEffect, useMemo, useState } from "react";
+import {
+  ShieldCheck, LayoutDashboard, Database, ScanSearch, Sparkles,
+  FileText, Settings, Bell, Plus, ArrowUpRight, CheckCircle2,
+  AlertTriangle, LockKeyhole, Activity, Search, ChevronRight
+} from "lucide-react";
+
+type InventoryItem = {
+  id: string; category: string; service: string; purpose: string;
+  shared: boolean; protection: string; createdAt: string;
+};
+type Assessment = {
+  id: string; score: number; level: string; createdAt: string;
+  factors: { name: string; score: number; explanation: string }[];
+  recommendations: string[];
+};
+const initialInventory: InventoryItem[] = [
+  { id: "demo-1", category: "Contact information", service: "Sample learning portal", purpose: "Account communication", shared: true, protection: "MFA enabled", createdAt: "2026-11-12" },
+  { id: "demo-2", category: "Location preference", service: "Sample map app", purpose: "Local recommendations", shared: true, protection: "Permission review needed", createdAt: "2026-11-18" },
+  { id: "demo-3", category: "Profile details", service: "Sample community forum", purpose: "Public profile", shared: false, protection: "Visibility limited", createdAt: "2026-11-22" }
+];
+
+const scoreColor = (level: string) => level === "Critical" ? "red" : level === "High" ? "orange" : level === "Moderate" ? "yellow" : "green";
+
+export default function App() {
+  const [tab, setTab] = useState("Overview");
+  const [inventory, setInventory] = useState<InventoryItem[]>(initialInventory);
+  const [assessment, setAssessment] = useState<Assessment | null>(null);
+  const [assistantQuestion, setAssistantQuestion] = useState("");
+  const [assistantAnswer, setAssistantAnswer] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [showAdd, setShowAdd] = useState(false);
+  const [form, setForm] = useState({ category: "Contact information", service: "", purpose: "", shared: true, protection: "Not reviewed" });
+
+  const latestScore = assessment?.score ?? 38;
+  const latestLevel = assessment?.level ?? "Moderate";
+
+  async function loadInventory() {
+    try {
+      const r = await fetch("/api/inventory");
+      if (r.ok) {
+        const data = await r.json();
+        if (Array.isArray(data.items) && data.items.length) setInventory(data.items);
+      }
+    } catch { /* Demo data remains available offline. */ }
+  }
+  useEffect(() => { loadInventory(); }, []);
+
+  async function runAssessment() {
+    setBusy(true);
+    try {
+      const r = await fetch("/api/assessments", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ inventory })
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "Assessment failed");
+      setAssessment(data.assessment);
+      setTab("Assessment");
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "Could not run assessment");
+    } finally { setBusy(false); }
+  }
+
+  async function addItem(e: React.FormEvent) {
+    e.preventDefault();
+    const item = { ...form, id: crypto.randomUUID(), createdAt: new Date().toISOString().slice(0, 10) };
+    setInventory(prev => [item, ...prev]);
+    setShowAdd(false);
+    setForm({ category: "Contact information", service: "", purpose: "", shared: true, protection: "Not reviewed" });
+    try {
+      await fetch("/api/inventory", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(item) });
+    } catch { /* Local UI still works as a prototype. */ }
+  }
+
+  async function askAssistant(e: React.FormEvent) {
+    e.preventDefault();
+    if (!assistantQuestion.trim()) return;
+    setBusy(true); setAssistantAnswer("");
+    try {
+      const r = await fetch("/api/assistant", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: assistantQuestion, context: { inventoryCount: inventory.length, riskLevel: latestLevel } })
+      });
+      const data = await r.json();
+      setAssistantAnswer(data.answer || data.error || "No answer returned.");
+    } catch { setAssistantAnswer("Assistant service is unavailable. Add GEMINI_API_KEY on the server or use the built-in privacy checklist."); }
+    finally { setBusy(false); }
+  }
+
+  const nav = [
+    { name: "Overview", icon: LayoutDashboard }, { name: "Data Inventory", icon: Database },
+    { name: "Assessment", icon: ScanSearch }, { name: "AI Assistant", icon: Sparkles },
+    { name: "Reports", icon: FileText }
+  ];
+  const recommendations = assessment?.recommendations ?? [
+    "Review location permissions for apps that do not need them.",
+    "Enable multi-factor authentication on important accounts.",
+    "Check whether profile information is visible publicly."
+  ];
+  const sharedCount = inventory.filter(x => x.shared).length;
+
+  return <div className="app-shell">
+    <aside className="sidebar">
+      <div className="brand"><div className="brand-icon"><ShieldCheck size={22}/></div><div><b>PrivacyShield</b><small>PERSONAL PRIVACY CENTER</small></div></div>
+      <div className="workspace-label">WORKSPACE</div>
+      <nav>{nav.map(n => <button key={n.name} className={tab === n.name ? "nav-item active" : "nav-item"} onClick={() => setTab(n.name)}><n.icon size={18}/><span>{n.name}</span>{n.name === "Assessment" && <ChevronRight size={15} className="nav-arrow"/>}</button>)}</nav>
+      <div className="sidebar-bottom"><div className="secure-note"><LockKeyhole size={16}/><div><b>Privacy-first demo</b><small>Use synthetic data only</small></div></div><button className="nav-item"><Settings size={18}/>Settings</button></div>
+      <div className="profile"><div className="avatar">PS</div><div><b>Demo User</b><small>Personal workspace</small></div><span className="online-dot"/></div>
+    </aside>
+
+    <main className="main">
+      <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> {tab}</div><div className="top-actions"><span className="status-pill"><i/> Demo environment</span><button className="icon-button" aria-label="Notifications"><Bell size={18}/></button><div className="avatar small">PS</div></div></header>
+      <section className="content">
+        <div className="page-heading"><div><div className="eyebrow">YOUR DIGITAL IDENTITY, YOUR CONTROL</div><h1>{tab === "Overview" ? "Privacy overview" : tab}</h1><p>Understand your privacy posture and take practical steps to improve it.</p></div><button className="primary" onClick={runAssessment} disabled={busy}><ScanSearch size={16}/>{busy ? "Analyzing..." : "Run assessment"}</button></div>
+
+        {tab === "Overview" && <>
+          <div className="hero-card"><div className="hero-copy"><div className="hero-tag"><ShieldCheck size={14}/> PRIVACY HEALTH</div><h2>Make your digital life<br/><em>safer by design.</em></h2><p>PrivacyShield helps you organize personal data, understand privacy risks and make informed security choices.</p><button className="hero-button" onClick={runAssessment}>Check my privacy <ArrowUpRight size={16}/></button></div><div className="hero-visual"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="shield-glow"><ShieldCheck size={70}/></div><div className="floating-chip chip-a"><LockKeyhole size={14}/> Data protected</div><div className="floating-chip chip-b"><Activity size={14}/> Risk insights</div></div></div>
+          <div className="stats-grid">
+            <Stat icon={<ShieldCheck/>} label="Privacy score" value={`${100-latestScore}/100`} note="Higher is better" color="teal"/>
+            <Stat icon={<Database/>} label="Inventory records" value={String(inventory.length).padStart(2,"0")} note={`${sharedCount} marked as shared`} color="blue"/>
+            <Stat icon={<AlertTriangle/>} label="Risk level" value={latestLevel} note="Based on your assessment" color="amber"/>
+            <Stat icon={<Activity/>} label="Assessment status" value={assessment ? "Completed" : "Not run"} note={assessment ? "Latest assessment saved" : "Run your first assessment"} color="purple"/>
+          </div>
+          <div className="two-col"><section className="panel"><div className="panel-head"><div><h3>Privacy recommendations</h3><p>Practical actions to improve your privacy</p></div><button className="text-button" onClick={() => setTab("Assessment")}>View all <ChevronRight size={15}/></button></div><div className="recommendation-list">{recommendations.slice(0,4).map((r,i)=><div className="recommendation" key={i}><span className="check-icon"><CheckCircle2 size={16}/></span><span>{r}</span><ArrowUpRight size={15} className="muted"/></div>)}</div></section><section className="panel"><div className="panel-head"><div><h3>Data sharing snapshot</h3><p>Your inventory at a glance</p></div><Database size={18} className="muted"/></div><div className="donut-wrap"><div className="donut" style={{"--pct": `${inventory.length ? sharedCount/inventory.length*100 : 0}%`} as React.CSSProperties}><div><b>{inventory.length ? Math.round(sharedCount/inventory.length*100) : 0}%</b><small>Shared</small></div></div><div className="legend"><span><i className="dot teal-dot"/> Shared <b>{sharedCount}</b></span><span><i className="dot gray-dot"/> Not shared <b>{inventory.length-sharedCount}</b></span></div></div></section></div>
+        </>}
+
+        {tab === "Data Inventory" && <section className="panel"><div className="panel-head"><div><h3>Personal data inventory</h3><p>Track categories of information you choose to record. Do not enter actual secrets.</p></div><button className="primary" onClick={() => setShowAdd(true)}><Plus size={16}/> Add record</button></div><div className="table-wrap"><table><thead><tr><th>DATA CATEGORY</th><th>SERVICE</th><th>PURPOSE</th><th>SHARING</th><th>PROTECTION NOTE</th></tr></thead><tbody>{inventory.map(item=><tr key={item.id}><td><b>{item.category}</b></td><td>{item.service}</td><td>{item.purpose}</td><td><span className={item.shared ? "tag shared" : "tag private"}>{item.shared ? "Shared" : "Not shared"}</span></td><td>{item.protection}</td></tr>)}</tbody></table></div></section>}
+
+        {tab === "Assessment" && <div className="assessment-layout"><section className="panel score-panel"><div className="eyebrow">LATEST PRIVACY ASSESSMENT</div><div className={`big-score ${scoreColor(latestLevel)}`}>{latestScore}<small>/100 risk</small></div><span className={`tag ${scoreColor(latestLevel)}`}>{latestLevel} risk</span><p className="small-muted">This is an educational indicator based on the information entered, not a security audit or a prediction of identity theft.</p><button className="primary full" onClick={runAssessment} disabled={busy}>{busy ? "Analyzing..." : "Recalculate score"}</button></section><section className="panel"><div className="panel-head"><div><h3>Risk factors</h3><p>Assessment factors and explanations</p></div></div>{(assessment?.factors ?? [{name:"Sharing exposure",score:45,explanation:"Some sample records are marked as shared."},{name:"Protection controls",score:35,explanation:"Review MFA and account protection settings."},{name:"Purpose clarity",score:30,explanation:"Check whether each data-sharing purpose is necessary."}]).map((f,i)=><div className="factor" key={i}><div className="factor-top"><b>{f.name}</b><span>{f.score}/100</span></div><div className="bar"><i style={{width:`${f.score}%`}}/></div><p>{f.explanation}</p></div>)}</section><section className="panel full-span"><div className="panel-head"><div><h3>Recommended next steps</h3><p>Suggestions generated from your assessment</p></div></div>{recommendations.map((r,i)=><div className="recommendation" key={i}><span className="number">{i+1}</span><span>{r}</span></div>)}</section></div>}
+
+        {tab === "AI Assistant" && <section className="panel assistant-panel"><div className="assistant-icon"><Sparkles size={25}/></div><h2>Ask your privacy assistant</h2><p>Get plain-language explanations about privacy, consent, account security and safer data practices.</p><div className="prompt-chips"><button onClick={()=>setAssistantQuestion("How can I improve my online privacy?")}>Improve my privacy</button><button onClick={()=>setAssistantQuestion("Explain multi-factor authentication in simple terms.")}>Explain MFA</button><button onClick={()=>setAssistantQuestion("What should I check before sharing personal information with an app?")}>Before sharing data</button></div><form onSubmit={askAssistant} className="assistant-form"><input value={assistantQuestion} onChange={e=>setAssistantQuestion(e.target.value)} placeholder="Ask a privacy-related question..." /><button className="primary" disabled={busy}>{busy ? "Thinking..." : "Ask assistant"} <ArrowUpRight size={15}/></button></form>{assistantAnswer && <div className="answer-box"><b>PrivacyShield assistant</b><p>{assistantAnswer}</p></div>}<p className="disclaimer">The assistant provides general educational information, not legal advice or a guarantee of protection. Do not submit passwords, identity numbers or confidential information.</p></section>}
+
+        {tab === "Reports" && <section className="panel"><div className="panel-head"><div><h3>Privacy reports</h3><p>Assessment summaries for your personal records</p></div><button className="primary" onClick={()=>window.print()}><FileText size={16}/> Print report</button></div><div className="report-card"><div className="report-icon"><FileText size={23}/></div><div><b>Privacy posture summary</b><p>{assessment ? `Latest risk score: ${assessment.score}/100 (${assessment.level})` : "Sample report · Run an assessment to generate your first result."}</p></div><span className="tag private">Available</span></div><div className="report-card"><div className="report-icon"><Database size={23}/></div><div><b>Personal data inventory</b><p>{inventory.length} user-entered sample records</p></div><span className="tag private">Available</span></div></section>}
+      </section>
+      <footer>PrivacyShield · Educational prototype · Synthetic demo data only</footer>
+    </main>
+
+    {showAdd && <div className="modal-backdrop" onClick={()=>setShowAdd(false)}><form className="modal" onClick={e=>e.stopPropagation()} onSubmit={addItem}><div className="panel-head"><div><h3>Add inventory record</h3><p>Use generic categories, not real sensitive details.</p></div><button type="button" className="icon-button" onClick={()=>setShowAdd(false)}>×</button></div><label>Data category<select value={form.category} onChange={e=>setForm({...form,category:e.target.value})}><option>Contact information</option><option>Location preference</option><option>Profile details</option><option>Purchase preference</option><option>Device information</option><option>Other</option></select></label><label>Service name<input required value={form.service} onChange={e=>setForm({...form,service:e.target.value})} placeholder="Example: Sample shopping app"/></label><label>Purpose<input required value={form.purpose} onChange={e=>setForm({...form,purpose:e.target.value})} placeholder="Example: Order updates"/></label><label>Protection note<select value={form.protection} onChange={e=>setForm({...form,protection:e.target.value})}><option>Not reviewed</option><option>MFA enabled</option><option>Permission review needed</option><option>Visibility limited</option><option>Not applicable</option></select></label><label className="checkbox-label"><input type="checkbox" checked={form.shared} onChange={e=>setForm({...form,shared:e.target.checked})}/> Mark as shared with this service</label><button className="primary full" type="submit">Save record</button></form></div>}
+  </div>;
+}
+
+function Stat({icon,label,value,note,color}:{icon:React.ReactNode,label:string,value:string,note:string,color:string}) {
+  return <div className="stat-card"><div className={`stat-icon ${color}`}>{icon}</div><div><small>{label}</small><strong>{value}</strong><span>{note}</span></div></div>;
+}
+=== END FILE ===
+
+=== FILE: client/src/main.tsx ===
+import React from "react";
+import ReactDOM from "react-dom/client";
+import App from "./App";
+import "./styles.css";
+
+ReactDOM.createRoot(document.getElementById("root")!).render(
+  <React.StrictMode><App /></React.StrictMode>
+);
+=== END FILE ===
+
+=== FILE: client/src/styles.css ===
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
+:root{font-family:'DM Sans',sans-serif;color:#e8edf6;background:#0b1220;font-synthesis:none;text-rendering:optimizeLegibility}*{box-sizing:border-box}body{margin:0;min-width:320px}.app-shell{display:flex;min-height:100vh;background:#0b1220}.sidebar{width:248px;background:#101a2b;border-right:1px solid #243147;padding:25px 16px 18px;display:flex;flex-direction:column;flex-shrink:0}.brand{display:flex;align-items:center;gap:11px;padding:0 8px 35px}.brand-icon{width:39px;height:39px;border-radius:12px;background:linear-gradient(135deg,#23b9a4,#397de8);display:grid;place-items:center;color:white}.brand b{font:800 17px Manrope}.brand small{display:block;font-size:8px;letter-spacing:1.3px;color:#8493aa;margin-top:3px}.workspace-label,.eyebrow{font-size:10px;letter-spacing:1.5px;font-weight:700;color:#8190a8}.workspace-label{padding:0 12px 12px}nav{display:grid;gap:5px}.nav-item{display:flex;align-items:center;gap:12px;padding:11px 12px;border:0;background:transparent;color:#9ba9bd;border-radius:9px;font:500 13px 'DM Sans';text-align:left;cursor:pointer}.nav-item:hover,.nav-item.active{background:#1c2b40;color:#eaf4ff}.nav-item.active{box-shadow:inset 3px 0 #29bba8}.nav-arrow{margin-left:auto}.sidebar-bottom{margin-top:auto}.secure-note{display:flex;align-items:center;gap:10px;background:#14283a;border:1px solid #244456;color:#43cbb4;padding:12px;border-radius:10px;margin:0 0 13px}.secure-note b,.secure-note small{display:block}.secure-note b{font-size:11px;color:#dcece9}.secure-note small{font-size:10px;color:#8aa9ad;margin-top:3px}.profile{border-top:1px solid #263247;margin-top:17px;padding:17px 5px 0;display:flex;align-items:center;gap:10px}.profile b,.profile small{display:block}.profile b{font-size:12px}.profile small{font-size:10px;color:#8391a6;margin-top:3px}.avatar{width:34px;height:34px;border-radius:50%;background:#24465a;color:#76e2d1;display:grid;place-items:center;font-size:11px;font-weight:700}.avatar.small{width:31px;height:31px}.online-dot{width:7px;height:7px;background:#36c7a6;border-radius:50%;margin-left:auto}.main{flex:1;min-width:0}.topbar{height:69px;border-bottom:1px solid #202d40;display:flex;align-items:center;justify-content:space-between;padding:0 4.5%}.breadcrumb{font-size:12px;color:#9aa8bb}.breadcrumb span{padding:0 9px;color:#4e6079}.top-actions{display:flex;align-items:center;gap:17px}.status-pill{font-size:10px;color:#9eb5b9;background:#142a32;padding:7px 10px;border-radius:20px}.status-pill i{display:inline-block;width:6px;height:6px;background:#36c7a6;border-radius:50%;margin-right:7px}.icon-button{border:0;background:transparent;color:#91a0b5;cursor:pointer;font-size:20px}.content{max-width:1350px;margin:0 auto;padding:37px 4.5% 50px}.page-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:25px}.page-heading h1{font:800 27px Manrope;margin:9px 0 6px;letter-spacing:-.8px}.page-heading p,.panel-head p{color:#8998ad;font-size:12px;margin:0}.primary{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:#24b7a4;color:#071b22;border:0;border-radius:8px;padding:11px 15px;font:700 12px 'DM Sans';cursor:pointer}.primary:hover{background:#42d1bd}.primary:disabled{opacity:.6;cursor:wait}.hero-card{min-height:255px;border-radius:16px;overflow:hidden;background:radial-gradient(circle at 78% 45%,#1c5260 0,#173348 26%,#17283e 62%,#18273b 100%);display:flex;position:relative;padding:32px 38px;margin-bottom:19px;border:1px solid #2b4b5a}.hero-copy{position:relative;z-index:2;max-width:510px}.hero-tag{display:inline-flex;align-items:center;gap:7px;color:#65dfc8;font-size:9px;letter-spacing:1.5px;font-weight:700}.hero-card h2{font:800 28px Manrope;line-height:1.22;margin:15px 0 9px}.hero-card h2 em{color:#4ad4bd;font-style:normal}.hero-card p{max-width:480px;color:#a6b9c8;font-size:12px;line-height:1.7}.hero-button{display:flex;align-items:center;gap:9px;background:#e5fbf5;color:#123c3b;border:0;border-radius:7px;padding:10px 14px;font-size:11px;font-weight:700;margin-top:17px;cursor:pointer}.hero-visual{position:absolute;right:8%;top:0;width:330px;height:100%;display:grid;place-items:center}.orbit{position:absolute;border:1px solid #4b8d91;border-radius:50%;opacity:.4}.orbit-one{width:220px;height:220px}.orbit-two{width:290px;height:290px;opacity:.2}.shield-glow{width:124px;height:124px;border-radius:38px;background:linear-gradient(145deg,#2cc5b0,#2473a0);display:grid;place-items:center;color:#e7fffb;box-shadow:0 0 65px #2cbda64a,0 15px 35px #081a2a}.floating-chip{position:absolute;display:flex;align-items:center;gap:7px;background:#102a3a;border:1px solid #3a6670;padding:8px 10px;border-radius:8px;color:#bcece2;font-size:10px;box-shadow:0 8px 25px #07121d80}.chip-a{top:45px;right:0}.chip-b{bottom:42px;left:0}.stats-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:13px;margin-bottom:18px}.stat-card{display:flex;align-items:center;gap:13px;padding:17px;background:#121e30;border:1px solid #24334a;border-radius:12px}.stat-icon{width:38px;height:38px;border-radius:10px;display:grid;place-items:center}.stat-icon svg{width:18px}.teal{background:#123a3b;color:#47d6bd}.blue{background:#172f50;color:#70aaff}.amber{background:#40331c;color:#edc16a}.purple{background:#32264a;color:#c19aff}.stat-card small,.stat-card strong,.stat-card span{display:block}.stat-card small{font-size:10px;color:#93a2b7}.stat-card strong{font:700 18px Manrope;margin:3px 0}.stat-card span{font-size:9px;color:#74859c}.two-col{display:grid;grid-template-columns:1.35fr 1fr;gap:14px}.panel{background:#121e30;border:1px solid #24334a;border-radius:12px;padding:20px;min-width:0}.panel-head{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-bottom:19px}.panel-head h3{font:700 14px Manrope;margin:0 0 5px}.panel-head p{font-size:10px}.text-button{display:flex;align-items:center;gap:3px;border:0;background:none;color:#4fd0bd;font-size:10px;cursor:pointer}.recommendation-list{display:grid}.recommendation{display:flex;align-items:center;gap:11px;padding:13px 0;border-bottom:1px solid #223047;color:#c2ccda;font-size:11px;line-height:1.5}.recommendation:last-child{border-bottom:0}.check-icon{color:#40c8ae;display:flex}.muted{color:#71829a;margin-left:auto}.donut-wrap{display:flex;align-items:center;justify-content:center;gap:30px;padding:12px}.donut{width:145px;height:145px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(#27bba7 var(--pct),#26364a 0);position:relative}.donut:before{content:"";position:absolute;inset:12px;border-radius:50%;background:#121e30}.donut div{position:relative;text-align:center}.donut b{font:800 24px Manrope;display:block}.donut small{font-size:10px;color:#92a2b7}.legend{display:grid;gap:13px}.legend span{font-size:10px;color:#a6b2c3;display:flex;align-items:center;gap:7px}.legend b{margin-left:7px;color:#e6edf6}.dot{width:7px;height:7px;border-radius:50%}.teal-dot{background:#27bba7}.gray-dot{background:#45566c}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}th{font-size:9px;letter-spacing:1px;color:#788ba4;padding:12px;border-bottom:1px solid #29374c}td{font-size:11px;color:#aebbd0;padding:15px 12px;border-bottom:1px solid #223047}td b{color:#e3eaf4}.tag{display:inline-flex;padding:5px 8px;border-radius:20px;font-size:9px;font-weight:700}.shared{background:#143d39;color:#5bd5bf}.private{background:#273448;color:#9cacc1}.red{background:#472a32;color:#ff8997}.orange{background:#4a3525;color:#f3b56b}.yellow{background:#443c25;color:#e9d17b}.green{background:#173c34;color:#62d5b5}.assessment-layout{display:grid;grid-template-columns:.75fr 1.25fr;gap:14px}.score-panel{text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center}.score-panel .eyebrow{align-self:center}.big-score{font:800 62px Manrope;margin:12px 0 2px}.big-score small{font:500 12px 'DM Sans';color:#8594a9}.score-panel .small-muted{font-size:10px;color:#8594a9;line-height:1.6;max-width:270px;margin:15px 0}.full{width:100%}.factor{padding:13px 0;border-bottom:1px solid #26354a}.factor:last-child{border:0}.factor-top{display:flex;justify-content:space-between;font-size:11px}.factor-top span{color:#8e9eb2}.bar{height:6px;background:#29384c;border-radius:10px;margin:10px 0 7px;overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,#26bca8,#e4b05e);border-radius:10px}.factor p{font-size:10px;color:#8595aa;margin:0}.full-span{grid-column:1/-1}.number{width:22px;height:22px;display:grid;place-items:center;border-radius:7px;background:#1c3545;color:#58d1bc;font-size:10px;flex-shrink:0}.assistant-panel{max-width:800px;margin:0 auto;text-align:center;padding:45px}.assistant-icon{margin:auto;width:53px;height:53px;display:grid;place-items:center;border-radius:16px;background:#173a42;color:#4ed4bd}.assistant-panel h2{font:800 22px Manrope;margin:17px 0 8px}.assistant-panel>p{color:#91a1b6;font-size:12px}.prompt-chips{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin:25px 0}.prompt-chips button{background:#1a2b40;color:#aebdd0;border:1px solid #2b4058;border-radius:20px;padding:8px 12px;font-size:10px;cursor:pointer}.assistant-form{display:flex;gap:8px}.assistant-form input,.modal input,.modal select{background:#0d1726;border:1px solid #304158;border-radius:8px;color:#e8edf6;padding:12px;font:12px 'DM Sans';outline:none}.assistant-form input{flex:1}.answer-box{text-align:left;margin-top:20px;background:#172b3d;border:1px solid #2c4a5b;border-radius:9px;padding:16px}.answer-box b{font-size:11px;color:#56d3bd}.answer-box p{font-size:12px;line-height:1.7;color:#c4d0df;white-space:pre-wrap}.assistant-panel .disclaimer{font-size:9px;margin-top:22px}.report-card{display:flex;align-items:center;gap:13px;border:1px solid #27374d;border-radius:9px;padding:15px;margin-bottom:10px}.report-icon{width:40px;height:40px;background:#1a3445;color:#5bd3bf;border-radius:9px;display:grid;place-items:center}.report-card b{font-size:11px}.report-card p{font-size:10px;color:#8798ad;margin:5px 0 0}.report-card .tag{margin-left:auto}.modal-backdrop{position:fixed;inset:0;background:#020712b8;display:grid;place-items:center;padding:18px;z-index:10}.modal{width:min(450px,100%);background:#142136;border:1px solid #35465e;border-radius:14px;padding:22px;display:grid;gap:13px;box-shadow:0 25px 90px #0009}.modal label{display:grid;gap:7px;color:#9fadc0;font-size:10px}.modal .checkbox-label{display:flex;align-items:center;gap:8px}.modal .checkbox-label input{accent-color:#28bba6}.modal .panel-head{margin-bottom:4px}.modal .panel-head button{font-size:23px}footer{text-align:center;color:#596a81;font-size:9px;padding:0 20px 22px}@media(max-width:1050px){.sidebar{width:210px}.stats-grid{grid-template-columns:repeat(2,1fr)}.hero-visual{right:2%;opacity:.7}}@media(max-width:760px){.sidebar{width:62px;padding:20px 8px}.brand{padding:0 3px 30px}.brand>div:last-child,.workspace-label,.nav-item span,.nav-arrow,.sidebar-bottom,.profile>div:not(.avatar),.online-dot{display:none}.nav-item{justify-content:center;padding:12px 0}.profile{padding:15px 0 0;justify-content:center}.topbar{padding:0 18px}.content{padding:27px 16px}.page-heading{align-items:flex-start;gap:12px;flex-direction:column}.hero-card{padding:25px 22px}.hero-visual{right:-95px;opacity:.3}.two-col,.assessment-layout{grid-template-columns:1fr}.full-span{grid-column:auto}.stats-grid{gap:8px}.stat-card{padding:12px;gap:8px}.stat-card strong{font-size:15px}.donut-wrap{gap:18px}.assistant-panel{padding:28px 17px}.assistant-form{flex-direction:column}.status-pill{display:none}}
+=== END FILE ===
+
+=== FILE: data/datasets/README.md ===
+# PrivacyShield synthetic datasets
+
+All records in this folder are synthetic and generated for academic experimentation.
+They do not represent real people, real accounts, real companies, or verified breaches.
+
+## Files
+- `privacy_risk_synthetic.csv`: numeric feature rows and synthetic risk labels for a basic classification exercise.
+- `privacy_inventory_synthetic.csv`: generic mock inventory records.
+- `recommendation_examples.csv`: example assessment patterns mapped to educational recommendations.
+
+## Important research limitation
+The risk labels are generated from a transparent formula and are not ground-truth security incidents.
+A model trained on this dataset demonstrates a machine-learning workflow only. It does not prove
+real-world detection accuracy. For a research paper, disclose the synthetic-data limitation and
+evaluate any future model on a separately collected, consented and appropriately anonymized dataset.
+
+=== END FILE ===
+
+=== FILE: data/datasets/privacy_inventory_synthetic.csv ===
+record_id,data_category,sample_service,purpose,sharing_status,protection_note
+INV-SYN-001,Contact information,Sample education portal,Account communication,Yes,MFA enabled
+INV-SYN-002,Location preference,Sample map application,Local recommendations,Yes,Permission review needed
+INV-SYN-003,Profile details,Sample community forum,Public profile,No,Visibility limited
+INV-SYN-004,Device information,Sample device utility,Device compatibility,Yes,Not reviewed
+INV-SYN-005,Purchase preference,Sample shopping demo,Personalized recommendations,No,Not applicable
+INV-SYN-006,Communication preference,Sample newsletter,Newsletter delivery,Yes,Unsubscribe option available
+
+=== END FILE ===
+
+=== FILE: data/datasets/privacy_risk_synthetic.csv ===
+record_id,exposure,control_weakness,purpose_concern,control_gap,risk_score,risk_label
+SYN-0001,1,92,52,56,48,Moderate
+SYN-0002,2,81,50,63,46,Moderate
+SYN-0003,72,23,13,45,40,Moderate
+SYN-0004,71,83,87,73,78,Critical
+SYN-0005,80,87,33,80,70,High
+SYN-0006,70,3,51,28,40,Moderate
+SYN-0007,50,53,42,51,49,Moderate
+SYN-0008,43,12,5,19,21,Low
+SYN-0009,35,94,41,84,61,High
+SYN-0010,73,24,84,46,58,High
+SYN-0011,86,48,11,66,54,High
+SYN-0012,55,11,76,16,41,Moderate
+SYN-0013,64,95,41,93,72,High
+SYN-0014,78,85,97,90,87,Critical
+SYN-0015,58,31,8,32,34,Moderate
+SYN-0016,45,62,52,49,52,High
+SYN-0017,25,17,14,27,21,Low
+SYN-0018,96,12,89,40,62,High
+SYN-0019,26,24,55,24,32,Moderate
+SYN-0020,57,28,30,42,40,Moderate
+SYN-0021,17,68,60,50,47,Moderate
+SYN-0022,12,73,95,51,56,High
+SYN-0023,28,42,52,35,39,Moderate
+SYN-0024,79,1,0,24,29,Moderate
+SYN-0025,40,40,36,34,38,Moderate
+SYN-0026,4,84,100,68,61,High
+SYN-0027,11,99,29,80,51,High
+SYN-0028,66,20,92,30,54,High
+SYN-0029,53,51,39,50,48,Moderate
+SYN-0030,30,54,91,54,56,High
+SYN-0031,59,1,4,13,22,Low
+SYN-0032,21,27,59,26,33,Moderate
+SYN-0033,83,20,34,37,46,Moderate
+SYN-0034,48,53,38,53,48,Moderate
+SYN-0035,11,83,36,60,45,Moderate
+SYN-0036,54,50,18,43,42,Moderate
+SYN-0037,4,29,8,16,14,Low
+SYN-0038,63,12,81,34,49,Moderate
+SYN-0039,59,46,12,48,42,Moderate
+SYN-0040,58,3,42,21,33,Moderate
+SYN-0041,56,11,35,17,32,Moderate
+SYN-0042,41,91,93,78,74,High
+SYN-0043,88,100,25,89,75,Critical
+SYN-0044,18,93,17,62,45,Moderate
+SYN-0045,61,65,69,70,66,High
+SYN-0046,49,74,29,72,55,High
+SYN-0047,76,70,50,63,65,High
+SYN-0048,80,38,0,55,44,Moderate
+SYN-0049,89,28,54,41,55,High
+SYN-0050,65,62,55,67,62,High
+SYN-0051,17,36,87,37,43,Moderate
+SYN-0052,87,61,81,63,74,High
+SYN-0053,4,7,68,1,20,Low
+SYN-0054,3,99,37,72,49,Moderate
+SYN-0055,71,75,57,71,68,High
+SYN-0056,21,16,55,25,29,Moderate
+SYN-0057,81,78,34,83,69,High
+SYN-0058,87,33,100,56,71,High
+SYN-0059,59,30,82,42,54,High
+SYN-0060,83,77,24,80,66,High
+SYN-0061,11,68,54,58,45,Moderate
+SYN-0062,99,64,5,67,60,High
+SYN-0063,60,97,51,90,73,High
+SYN-0064,20,81,2,57,38,Moderate
+SYN-0065,53,69,61,66,62,High
+SYN-0066,76,80,8,85,62,High
+SYN-0067,99,17,54,38,55,High
+SYN-0068,44,4,47,20,30,Moderate
+SYN-0069,25,24,29,32,27,Moderate
+SYN-0070,83,76,67,70,75,Critical
+SYN-0071,74,41,30,43,49,Moderate
+SYN-0072,47,82,99,73,74,High
+SYN-0073,23,89,63,68,58,High
+SYN-0074,42,61,47,50,50,High
+SYN-0075,88,61,20,72,61,High
+SYN-0076,5,36,5,26,17,Low
+SYN-0077,36,40,80,32,47,Moderate
+SYN-0078,13,97,53,66,55,High
+SYN-0079,62,11,1,31,28,Moderate
+SYN-0080,89,92,65,83,83,Critical
+SYN-0081,67,55,97,53,69,High
+SYN-0082,48,69,24,65,51,High
+SYN-0083,23,64,94,51,57,High
+SYN-0084,90,42,26,56,55,High
+SYN-0085,42,0,68,13,32,Moderate
+SYN-0086,1,36,33,27,23,Low
+SYN-0087,54,22,56,30,42,Moderate
+SYN-0088,92,87,48,94,80,Critical
+SYN-0089,32,65,83,56,58,High
+SYN-0090,28,85,34,59,50,High
+SYN-0091,13,37,64,35,36,Moderate
+SYN-0092,87,11,87,26,56,High
+SYN-0093,35,57,68,47,51,High
+SYN-0094,22,98,78,74,65,High
+SYN-0095,48,47,64,41,50,High
+SYN-0096,26,21,79,17,36,Moderate
+SYN-0097,76,27,44,45,50,High
+SYN-0098,35,13,44,17,28,Moderate
+SYN-0099,51,91,36,78,63,High
+SYN-0100,56,2,23,19,27,Moderate
+SYN-0101,68,31,49,40,48,Moderate
+SYN-0102,29,97,40,71,57,High
+SYN-0103,10,95,39,73,51,High
+SYN-0104,89,48,17,58,55,High
+SYN-0105,50,35,78,39,51,High
+SYN-0106,52,57,13,62,46,Moderate
+SYN-0107,80,61,59,71,68,High
+SYN-0108,11,62,83,49,49,Moderate
+SYN-0109,49,6,85,14,40,Moderate
+SYN-0110,20,45,19,44,31,Moderate
+SYN-0111,27,63,49,50,46,Moderate
+SYN-0112,85,10,48,39,48,Moderate
+SYN-0113,21,40,2,26,22,Low
+SYN-0114,79,96,99,84,89,Critical
+SYN-0115,42,89,67,69,65,High
+SYN-0116,91,62,57,68,71,High
+SYN-0117,10,100,10,79,46,Moderate
+SYN-0118,61,39,29,52,46,Moderate
+SYN-0119,86,0,20,28,36,Moderate
+SYN-0120,75,60,81,67,71,High
+SYN-0121,80,94,51,84,77,Critical
+SYN-0122,0,87,76,61,53,High
+SYN-0123,35,12,49,16,29,Moderate
+SYN-0124,42,17,24,16,26,Moderate
+SYN-0125,48,71,19,59,49,Moderate
+SYN-0126,80,2,23,26,35,Moderate
+SYN-0127,62,83,64,70,69,High
+SYN-0128,30,98,6,72,49,Moderate
+SYN-0129,89,74,56,71,73,High
+SYN-0130,34,38,11,32,29,Moderate
+SYN-0131,42,70,92,55,64,High
+SYN-0132,17,19,78,24,34,Moderate
+SYN-0133,91,67,96,80,84,Critical
+SYN-0134,7,92,78,73,59,High
+SYN-0135,72,85,100,83,84,Critical
+SYN-0136,36,31,75,35,44,Moderate
+SYN-0137,57,87,46,70,64,High
+SYN-0138,93,80,46,78,75,Critical
+SYN-0139,96,50,15,57,56,High
+SYN-0140,36,24,16,20,25,Moderate
+SYN-0141,42,42,37,48,42,Moderate
+SYN-0142,6,60,38,39,34,Moderate
+SYN-0143,67,27,57,34,48,Moderate
+SYN-0144,94,71,64,76,77,Critical
+SYN-0145,66,15,16,22,32,Moderate
+SYN-0146,87,51,79,65,72,High
+SYN-0147,17,99,98,75,69,High
+SYN-0148,13,74,78,57,53,High
+SYN-0149,47,53,20,56,44,Moderate
+SYN-0150,38,14,84,26,41,Moderate
+SYN-0151,54,76,96,62,72,High
+SYN-0152,32,82,44,69,55,High
+SYN-0153,59,3,6,14,23,Low
+SYN-0154,55,47,91,50,61,High
+SYN-0155,26,5,66,18,29,Moderate
+SYN-0156,87,73,39,71,68,High
+SYN-0157,52,78,84,65,69,High
+SYN-0158,92,87,28,83,73,High
+SYN-0159,43,71,54,55,55,High
+SYN-0160,49,96,20,84,60,High
+SYN-0161,47,6,0,25,21,Low
+SYN-0162,83,6,51,21,43,Moderate
+SYN-0163,53,51,80,47,58,High
+SYN-0164,4,54,79,43,43,Moderate
+SYN-0165,5,2,37,4,12,Low
+SYN-0166,9,92,90,64,61,High
+SYN-0167,35,60,93,59,61,High
+SYN-0168,81,12,88,37,57,High
+SYN-0169,39,41,64,32,44,Moderate
+SYN-0170,72,65,67,60,67,High
+SYN-0171,33,49,85,40,51,High
+SYN-0172,79,84,90,75,82,Critical
+SYN-0173,3,88,54,55,47,Moderate
+SYN-0174,4,70,63,48,44,Moderate
+SYN-0175,48,10,55,13,33,Moderate
+SYN-0176,61,80,15,81,58,High
+SYN-0177,78,73,75,76,76,Critical
+SYN-0178,88,13,88,43,60,High
+SYN-0179,85,72,99,68,82,Critical
+SYN-0180,85,87,29,82,71,High
+SYN-0181,62,45,64,51,56,High
+SYN-0182,94,75,0,86,64,High
+SYN-0183,72,29,26,38,43,Moderate
+SYN-0184,6,65,19,48,32,Moderate
+SYN-0185,58,0,54,15,34,Moderate
+SYN-0186,34,49,6,42,32,Moderate
+SYN-0187,93,49,5,63,54,High
+SYN-0188,42,45,60,42,47,Moderate
+SYN-0189,88,91,27,84,73,High
+SYN-0190,88,92,73,84,84,Critical
+SYN-0191,7,80,74,55,52,High
+SYN-0192,79,90,3,80,63,High
+SYN-0193,77,10,87,28,53,High
+SYN-0194,93,47,97,53,74,High
+SYN-0195,93,54,69,71,73,High
+SYN-0196,68,83,75,70,74,High
+SYN-0197,4,87,42,56,45,Moderate
+SYN-0198,14,75,96,58,59,High
+SYN-0199,58,75,93,69,73,High
+SYN-0200,23,15,16,20,19,Low
+SYN-0201,91,21,98,45,66,High
+SYN-0202,61,81,67,67,69,High
+SYN-0203,69,77,6,75,56,High
+SYN-0204,59,16,61,25,42,Moderate
+SYN-0205,87,14,62,38,53,High
+SYN-0206,25,66,99,49,59,High
+SYN-0207,9,70,11,43,32,Moderate
+SYN-0208,21,12,29,20,21,Low
+SYN-0209,5,1,0,10,4,Low
+SYN-0210,95,7,54,33,50,High
+SYN-0211,46,5,59,15,33,Moderate
+SYN-0212,1,16,77,4,24,Low
+SYN-0213,42,16,63,16,36,Moderate
+SYN-0214,54,79,90,72,73,High
+SYN-0215,5,46,31,25,26,Moderate
+SYN-0216,65,0,56,24,38,Moderate
+SYN-0217,56,84,33,70,60,High
+SYN-0218,45,86,46,73,61,High
+SYN-0219,99,57,15,73,62,High
+SYN-0220,56,46,40,57,50,High
+SYN-0221,68,72,12,62,54,High
+SYN-0222,52,15,16,27,29,Moderate
+SYN-0223,51,22,64,22,41,Moderate
+SYN-0224,53,13,95,19,47,Moderate
+SYN-0225,53,74,29,74,56,High
+SYN-0226,100,29,12,56,51,High
+SYN-0227,10,57,81,45,46,Moderate
+SYN-0228,80,97,8,85,67,High
+SYN-0229,95,42,90,50,72,High
+SYN-0230,100,62,64,79,77,Critical
+SYN-0231,58,65,50,54,57,High
+SYN-0232,84,53,75,56,68,High
+SYN-0233,60,64,97,59,70,High
+SYN-0234,78,19,0,44,37,Moderate
+SYN-0235,29,89,57,75,60,High
+SYN-0236,59,60,87,58,66,High
+SYN-0237,66,83,68,83,74,High
+SYN-0238,92,50,100,54,76,Critical
+SYN-0239,32,67,19,63,44,Moderate
+SYN-0240,19,35,100,27,45,Moderate
+SYN-0241,80,25,71,38,56,High
+SYN-0242,41,76,66,73,62,High
+SYN-0243,80,15,94,27,57,High
+SYN-0244,51,4,59,11,33,Moderate
+SYN-0245,17,27,62,27,33,Moderate
+SYN-0246,97,84,75,81,85,Critical
+SYN-0247,68,99,28,84,69,High
+SYN-0248,38,37,60,44,44,Moderate
+SYN-0249,34,23,1,34,23,Low
+SYN-0250,70,27,96,37,59,High
+SYN-0251,46,78,56,75,62,High
+SYN-0252,42,69,1,60,42,Moderate
+SYN-0253,87,63,36,66,64,High
+SYN-0254,83,67,97,75,81,Critical
+SYN-0255,78,41,99,50,68,High
+SYN-0256,1,18,88,12,29,Moderate
+SYN-0257,80,17,92,32,58,High
+SYN-0258,16,4,62,0,21,Low
+SYN-0259,50,7,82,26,42,Moderate
+SYN-0260,35,69,18,56,43,Moderate
+SYN-0261,16,58,99,49,54,High
+SYN-0262,83,57,55,69,67,High
+SYN-0263,8,21,48,10,22,Low
+SYN-0264,18,96,80,73,64,High
+SYN-0265,28,72,92,51,60,High
+SYN-0266,16,8,5,11,10,Low
+SYN-0267,13,88,6,63,40,Moderate
+SYN-0268,18,88,26,75,49,Moderate
+SYN-0269,100,42,43,52,62,High
+SYN-0270,29,42,56,36,40,Moderate
+SYN-0271,89,72,79,71,79,Critical
+SYN-0272,56,7,38,20,32,Moderate
+SYN-0273,94,68,20,76,65,High
+SYN-0274,9,70,38,56,41,Moderate
+SYN-0275,71,63,68,62,66,High
+SYN-0276,22,74,64,66,54,High
+SYN-0277,76,38,58,54,58,High
+SYN-0278,58,66,23,68,53,High
+SYN-0279,58,60,8,51,45,Moderate
+SYN-0280,40,17,58,25,36,Moderate
+SYN-0281,76,76,77,79,77,Critical
+SYN-0282,15,80,32,57,44,Moderate
+SYN-0283,44,95,73,87,73,High
+SYN-0284,72,24,57,41,50,High
+SYN-0285,34,97,91,82,74,High
+SYN-0286,60,69,98,59,72,High
+SYN-0287,60,85,30,82,63,High
+SYN-0288,8,91,41,67,49,Moderate
+SYN-0289,90,99,78,96,90,Critical
+SYN-0290,60,14,58,19,40,Moderate
+SYN-0291,70,89,54,80,73,High
+SYN-0292,96,13,56,37,53,High
+SYN-0293,96,93,49,96,84,Critical
+SYN-0294,34,84,95,61,67,High
+SYN-0295,81,68,13,63,57,High
+SYN-0296,95,56,48,62,67,High
+SYN-0297,65,94,44,89,72,High
+SYN-0298,100,78,33,88,75,Critical
+SYN-0299,50,71,77,63,65,High
+SYN-0300,65,37,37,46,47,Moderate
+SYN-0301,46,21,35,21,32,Moderate
+SYN-0302,63,55,17,54,48,Moderate
+SYN-0303,23,27,10,32,23,Low
+SYN-0304,73,51,19,53,50,High
+SYN-0305,6,66,27,55,36,Moderate
+SYN-0306,64,28,46,46,47,Moderate
+SYN-0307,58,9,95,26,49,Moderate
+SYN-0308,22,79,19,67,44,Moderate
+SYN-0309,22,75,69,65,56,High
+SYN-0310,91,95,62,100,87,Critical
+SYN-0311,58,35,81,34,53,High
+SYN-0312,90,86,33,89,75,Critical
+SYN-0313,36,71,62,55,55,High
+SYN-0314,90,51,28,56,58,High
+SYN-0315,43,37,12,35,32,Moderate
+SYN-0316,11,24,56,13,26,Moderate
+SYN-0317,66,83,32,80,65,High
+SYN-0318,91,72,78,81,81,Critical
+SYN-0319,12,21,70,25,31,Moderate
+SYN-0320,98,3,1,33,37,Moderate
+SYN-0321,98,2,23,24,40,Moderate
+SYN-0322,16,10,16,5,12,Low
+SYN-0323,85,48,6,66,52,High
+SYN-0324,19,36,10,26,22,Low
+SYN-0325,4,29,75,25,32,Moderate
+SYN-0326,33,47,40,34,38,Moderate
+SYN-0327,95,79,8,87,68,High
+SYN-0328,59,25,77,36,50,High
+SYN-0329,26,18,70,13,32,Moderate
+SYN-0330,34,70,8,57,41,Moderate
+SYN-0331,60,94,74,91,78,Critical
+SYN-0332,84,81,56,78,75,Critical
+SYN-0333,69,12,75,25,47,Moderate
+SYN-0334,7,33,40,19,24,Low
+SYN-0335,52,4,99,12,44,Moderate
+SYN-0336,61,27,58,38,47,Moderate
+SYN-0337,33,51,7,41,33,Moderate
+SYN-0338,69,73,28,72,60,High
+SYN-0339,63,61,84,64,68,High
+SYN-0340,79,66,86,65,75,Critical
+SYN-0341,22,59,29,53,39,Moderate
+SYN-0342,93,40,82,53,69,High
+SYN-0343,100,10,75,31,57,High
+SYN-0344,58,91,6,80,58,High
+SYN-0345,15,20,76,11,31,Moderate
+SYN-0346,38,18,63,24,36,Moderate
+SYN-0347,73,83,95,78,82,Critical
+SYN-0348,78,97,37,98,76,Critical
+SYN-0349,6,31,82,19,34,Moderate
+SYN-0350,7,89,8,58,38,Moderate
+SYN-0351,38,97,47,74,62,High
+SYN-0352,7,4,20,-1,8,Low
+SYN-0353,39,92,58,70,63,High
+SYN-0354,36,84,85,70,67,High
+SYN-0355,92,67,61,82,76,Critical
+SYN-0356,28,96,89,70,69,High
+SYN-0357,50,20,46,28,37,Moderate
+SYN-0358,58,74,96,68,74,High
+SYN-0359,55,59,26,56,49,Moderate
+SYN-0360,86,42,39,60,58,High
+SYN-0361,93,47,21,68,58,High
+SYN-0362,82,69,76,70,75,Critical
+SYN-0363,15,75,18,60,40,Moderate
+SYN-0364,93,15,98,33,63,High
+SYN-0365,32,42,60,32,42,Moderate
+SYN-0366,29,4,7,19,15,Low
+SYN-0367,81,13,42,33,45,Moderate
+SYN-0368,33,2,100,9,37,Moderate
+SYN-0369,97,6,71,27,54,High
+SYN-0370,37,76,2,56,42,Moderate
+SYN-0371,20,86,45,66,52,High
+SYN-0372,99,43,55,65,67,High
+SYN-0373,81,86,75,84,81,Critical
+SYN-0374,83,7,50,23,44,Moderate
+SYN-0375,89,85,0,92,66,High
+SYN-0376,26,23,44,30,31,Moderate
+SYN-0377,17,70,73,52,51,High
+SYN-0378,20,99,100,68,69,High
+SYN-0379,2,5,37,9,13,Low
+SYN-0380,86,42,18,60,53,High
+SYN-0381,64,95,85,85,81,Critical
+SYN-0382,3,70,30,47,35,Moderate
+SYN-0383,37,98,3,75,51,High
+SYN-0384,84,18,42,30,46,Moderate
+SYN-0385,23,24,14,30,22,Low
+SYN-0386,47,95,89,78,76,Critical
+SYN-0387,25,59,48,51,44,Moderate
+SYN-0388,71,84,72,81,76,Critical
+SYN-0389,17,68,3,55,34,Moderate
+SYN-0390,44,4,87,8,38,Moderate
+SYN-0391,6,69,25,56,36,Moderate
+SYN-0392,98,97,52,100,87,Critical
+SYN-0393,33,86,65,63,60,High
+SYN-0394,3,18,50,6,19,Low
+SYN-0395,2,82,100,66,59,High
+SYN-0396,33,94,51,70,60,High
+SYN-0397,23,45,59,43,42,Moderate
+SYN-0398,85,71,40,70,67,High
+SYN-0399,4,19,91,7,30,Moderate
+SYN-0400,75,83,74,88,79,Critical
+SYN-0401,37,30,17,25,28,Moderate
+SYN-0402,18,44,8,39,26,Moderate
+SYN-0403,71,28,23,37,41,Moderate
+SYN-0404,15,95,34,79,53,High
+SYN-0405,8,6,66,0,20,Low
+SYN-0406,27,44,69,46,46,Moderate
+SYN-0407,75,59,27,71,58,High
+SYN-0408,3,53,54,31,34,Moderate
+SYN-0409,38,52,34,43,42,Moderate
+SYN-0410,65,26,53,40,47,Moderate
+SYN-0411,93,71,17,70,64,High
+SYN-0412,49,57,26,55,46,Moderate
+SYN-0413,6,21,16,14,14,Low
+SYN-0414,39,92,7,69,50,High
+SYN-0415,56,57,90,50,64,High
+SYN-0416,16,78,12,60,39,Moderate
+SYN-0417,18,53,8,36,28,Moderate
+SYN-0418,65,68,97,68,74,High
+SYN-0419,44,7,49,20,31,Moderate
+SYN-0420,83,35,22,44,48,Moderate
+SYN-0421,29,47,70,43,47,Moderate
+SYN-0422,8,78,30,51,40,Moderate
+SYN-0423,32,100,13,72,52,High
+SYN-0424,14,58,28,52,36,Moderate
+SYN-0425,16,73,36,49,42,Moderate
+SYN-0426,62,29,12,30,35,Moderate
+SYN-0427,60,51,32,52,49,Moderate
+SYN-0428,46,58,33,49,46,Moderate
+SYN-0429,34,93,62,82,65,High
+SYN-0430,54,31,77,44,52,High
+SYN-0431,90,14,51,37,51,High
+SYN-0432,21,0,87,7,29,Moderate
+SYN-0433,46,31,50,32,40,Moderate
+SYN-0434,80,48,70,59,65,High
+SYN-0435,85,47,82,64,71,High
+SYN-0436,86,27,51,45,54,High
+SYN-0437,19,59,79,46,49,Moderate
+SYN-0438,64,19,89,31,52,High
+SYN-0439,30,91,94,73,70,High
+SYN-0440,15,32,57,27,32,Moderate
+SYN-0441,88,10,13,25,37,Moderate
+SYN-0442,31,35,60,32,39,Moderate
+SYN-0443,28,83,75,63,60,High
+SYN-0444,77,72,70,74,73,High
+SYN-0445,71,92,47,77,71,High
+SYN-0446,16,64,51,41,42,Moderate
+SYN-0447,30,88,57,77,61,High
+SYN-0448,82,51,14,53,51,High
+SYN-0449,34,80,9,68,46,Moderate
+SYN-0450,12,87,85,58,58,High
+SYN-0451,84,83,39,89,74,High
+SYN-0452,24,72,28,62,45,Moderate
+SYN-0453,69,49,25,52,50,High
+SYN-0454,30,4,81,8,32,Moderate
+SYN-0455,65,23,22,38,38,Moderate
+SYN-0456,11,43,48,39,34,Moderate
+SYN-0457,45,58,16,51,42,Moderate
+SYN-0458,43,38,81,35,50,High
+SYN-0459,12,34,77,30,37,Moderate
+SYN-0460,56,91,96,82,80,Critical
+SYN-0461,14,23,69,16,30,Moderate
+SYN-0462,7,55,51,47,38,Moderate
+SYN-0463,53,25,1,31,29,Moderate
+SYN-0464,27,75,39,54,47,Moderate
+SYN-0465,8,36,54,29,31,Moderate
+SYN-0466,49,93,47,79,66,High
+SYN-0467,56,9,55,16,36,Moderate
+SYN-0468,92,20,47,43,53,High
+SYN-0469,63,1,98,13,46,Moderate
+SYN-0470,84,44,1,54,47,Moderate
+SYN-0471,55,2,71,10,37,Moderate
+SYN-0472,81,83,90,84,84,Critical
+SYN-0473,41,32,15,34,31,Moderate
+SYN-0474,6,82,87,60,56,High
+SYN-0475,87,35,77,45,63,High
+SYN-0476,20,93,90,79,68,High
+SYN-0477,38,63,91,61,62,High
+SYN-0478,63,53,19,48,46,Moderate
+SYN-0479,46,90,15,81,56,High
+SYN-0480,12,60,64,46,44,Moderate
+SYN-0481,34,78,21,69,49,Moderate
+SYN-0482,83,62,96,76,80,Critical
+SYN-0483,42,69,63,64,58,High
+SYN-0484,59,75,42,64,60,High
+SYN-0485,62,2,76,13,41,Moderate
+SYN-0486,93,14,24,33,44,Moderate
+SYN-0487,60,47,88,42,60,High
+SYN-0488,32,34,84,25,44,Moderate
+SYN-0489,3,30,0,16,12,Low
+SYN-0490,81,56,58,61,65,High
+SYN-0491,34,73,83,64,62,High
+SYN-0492,91,28,91,39,65,High
+SYN-0493,97,99,15,94,76,Critical
+SYN-0494,43,63,33,63,50,High
+SYN-0495,99,12,56,32,53,High
+SYN-0496,32,33,12,34,28,Moderate
+SYN-0497,78,32,80,38,59,High
+SYN-0498,31,69,45,56,49,Moderate
+SYN-0499,88,42,52,54,61,High
+SYN-0500,11,43,64,29,36,Moderate
+SYN-0501,34,33,16,33,29,Moderate
+SYN-0502,43,67,92,60,65,High
+SYN-0503,75,66,27,76,61,High
+SYN-0504,65,86,38,79,66,High
+SYN-0505,65,35,50,45,50,High
+SYN-0506,15,48,65,36,40,Moderate
+SYN-0507,20,13,45,13,23,Low
+SYN-0508,87,37,65,48,61,High
+SYN-0509,10,49,84,40,44,Moderate
+SYN-0510,79,95,83,96,87,Critical
+SYN-0511,44,60,63,54,55,High
+SYN-0512,24,27,63,23,34,Moderate
+SYN-0513,23,100,11,80,51,High
+SYN-0514,71,4,58,22,41,Moderate
+SYN-0515,54,18,92,34,50,High
+SYN-0516,47,97,47,78,66,High
+SYN-0517,91,19,69,41,58,High
+SYN-0518,31,29,30,22,28,Moderate
+SYN-0519,45,100,5,80,56,High
+SYN-0520,63,45,57,51,55,High
+SYN-0521,28,96,79,82,69,High
+SYN-0522,11,44,16,34,25,Moderate
+SYN-0523,30,74,98,66,65,High
+SYN-0524,78,26,6,36,39,Moderate
+SYN-0525,94,55,13,63,58,High
+SYN-0526,78,46,12,48,48,Moderate
+SYN-0527,70,72,82,72,74,High
+SYN-0528,88,86,60,88,80,Critical
+SYN-0529,30,85,49,74,57,High
+SYN-0530,47,37,80,34,50,High
+SYN-0531,86,31,4,44,43,Moderate
+SYN-0532,74,22,65,45,53,High
+SYN-0533,25,39,79,33,44,Moderate
+SYN-0534,74,93,43,84,73,High
+SYN-0535,70,66,66,70,68,High
+SYN-0536,63,26,95,32,56,High
+SYN-0537,6,11,90,1,27,Moderate
+SYN-0538,31,19,89,26,42,Moderate
+SYN-0539,57,37,25,39,40,Moderate
+SYN-0540,20,10,68,20,30,Moderate
+SYN-0541,4,60,49,39,36,Moderate
+SYN-0542,74,76,88,70,77,Critical
+SYN-0543,72,75,20,79,61,High
+SYN-0544,60,44,67,44,55,High
+SYN-0545,62,82,57,82,70,High
+SYN-0546,93,41,30,59,57,High
+SYN-0547,2,40,97,25,40,Moderate
+SYN-0548,89,26,20,48,48,Moderate
+SYN-0549,93,34,93,58,71,High
+SYN-0550,65,61,35,69,57,High
+SYN-0551,68,61,74,63,67,High
+SYN-0552,41,22,74,25,41,Moderate
+SYN-0553,91,12,52,34,50,High
+SYN-0554,24,77,8,57,40,Moderate
+SYN-0555,76,31,85,47,61,High
+SYN-0556,75,90,23,85,68,High
+SYN-0557,43,12,41,20,30,Moderate
+SYN-0558,7,2,84,-4,23,Low
+SYN-0559,2,20,33,19,18,Low
+SYN-0560,29,66,81,48,55,High
+SYN-0561,100,43,64,53,67,High
+SYN-0562,49,19,87,29,47,Moderate
+SYN-0563,26,30,10,24,23,Low
+SYN-0564,38,72,80,61,62,High
+SYN-0565,38,32,38,36,36,Moderate
+SYN-0566,16,89,16,74,46,Moderate
+SYN-0567,98,43,1,57,52,High
+SYN-0568,15,23,36,27,25,Moderate
+SYN-0569,51,7,31,27,30,Moderate
+SYN-0570,3,15,41,7,16,Low
+SYN-0571,6,52,28,44,31,Moderate
+SYN-0572,60,68,46,72,61,High
+SYN-0573,10,58,55,42,40,Moderate
+SYN-0574,70,56,84,64,69,High
+SYN-0575,89,75,43,71,70,High
+SYN-0576,2,58,11,41,26,Moderate
+SYN-0577,59,35,55,50,50,High
+SYN-0578,21,59,84,52,52,High
+SYN-0579,98,21,26,50,51,High
+SYN-0580,44,9,3,26,21,Low
+SYN-0581,16,79,26,66,44,Moderate
+SYN-0582,6,26,90,18,34,Moderate
+SYN-0583,98,57,0,62,56,High
+SYN-0584,85,59,80,68,74,High
+SYN-0585,79,52,47,57,60,High
+SYN-0586,99,100,16,98,78,Critical
+SYN-0587,56,3,90,15,43,Moderate
+SYN-0588,40,11,44,14,29,Moderate
+SYN-0589,88,29,81,50,64,High
+SYN-0590,74,38,94,56,66,High
+SYN-0591,57,51,76,55,60,High
+SYN-0592,27,26,45,31,32,Moderate
+SYN-0593,12,30,80,25,36,Moderate
+SYN-0594,0,32,100,24,38,Moderate
+SYN-0595,8,84,2,66,37,Moderate
+SYN-0596,59,63,92,56,68,High
+SYN-0597,83,99,77,95,88,Critical
+SYN-0598,89,14,95,32,60,High
+SYN-0599,38,61,97,55,62,High
+SYN-0600,6,59,49,42,37,Moderate
+SYN-0601,8,57,8,42,27,Moderate
+SYN-0602,19,73,4,50,35,Moderate
+SYN-0603,66,99,83,83,82,Critical
+SYN-0604,36,24,33,20,29,Moderate
+SYN-0605,35,56,46,45,45,Moderate
+SYN-0606,36,30,22,23,28,Moderate
+SYN-0607,83,45,50,48,58,High
+SYN-0608,19,62,76,46,49,Moderate
+SYN-0609,71,90,83,89,82,Critical
+SYN-0610,28,75,51,53,50,High
+SYN-0611,20,19,26,25,22,Low
+SYN-0612,67,57,16,60,50,High
+SYN-0613,73,60,53,68,64,High
+SYN-0614,12,22,60,25,29,Moderate
+SYN-0615,83,64,62,77,72,High
+SYN-0616,90,100,10,97,74,High
+SYN-0617,98,46,58,61,68,High
+SYN-0618,9,63,94,48,52,High
+SYN-0619,29,69,79,51,56,High
+SYN-0620,71,42,55,57,57,High
+SYN-0621,46,43,90,43,56,High
+SYN-0622,99,66,92,80,85,Critical
+SYN-0623,6,68,21,56,35,Moderate
+SYN-0624,9,58,80,48,47,Moderate
+SYN-0625,15,62,53,45,42,Moderate
+SYN-0626,10,38,79,31,38,Moderate
+SYN-0627,37,93,56,82,65,High
+SYN-0628,66,94,32,83,68,High
+SYN-0629,19,8,32,17,19,Low
+SYN-0630,47,73,27,63,52,High
+SYN-0631,98,21,80,42,63,High
+SYN-0632,93,23,21,44,48,Moderate
+SYN-0633,89,80,76,78,81,Critical
+SYN-0634,69,24,90,43,58,High
+SYN-0635,9,49,42,42,34,Moderate
+SYN-0636,1,14,54,10,19,Low
+SYN-0637,35,49,93,49,56,High
+SYN-0638,34,76,92,58,64,High
+SYN-0639,87,92,55,91,81,Critical
+SYN-0640,60,74,69,62,66,High
+SYN-0641,1,58,6,37,24,Low
+SYN-0642,99,78,30,83,73,High
+SYN-0643,22,77,85,67,60,High
+SYN-0644,86,5,72,26,50,High
+SYN-0645,16,23,84,24,36,Moderate
+SYN-0646,33,95,34,76,57,High
+SYN-0647,67,33,47,47,49,Moderate
+SYN-0648,87,100,32,89,77,Critical
+SYN-0649,15,91,42,61,50,High
+SYN-0650,16,51,89,46,49,Moderate
+SYN-0651,56,91,23,82,62,High
+SYN-0652,33,6,43,21,26,Moderate
+SYN-0653,3,91,10,70,40,Moderate
+SYN-0654,21,6,2,17,12,Low
+SYN-0655,42,42,4,45,33,Moderate
+SYN-0656,92,34,14,48,49,Moderate
+SYN-0657,46,64,0,57,41,Moderate
+SYN-0658,89,23,64,40,56,High
+SYN-0659,67,16,63,39,48,Moderate
+SYN-0660,83,66,94,64,78,Critical
+SYN-0661,17,66,23,46,37,Moderate
+SYN-0662,75,11,84,36,53,High
+SYN-0663,3,87,22,63,41,Moderate
+SYN-0664,75,49,81,49,65,High
+SYN-0665,7,83,73,52,52,High
+SYN-0666,14,7,46,10,19,Low
+SYN-0667,31,88,97,73,70,High
+SYN-0668,53,14,66,27,41,Moderate
+SYN-0669,94,14,90,43,63,High
+SYN-0670,15,78,45,54,46,Moderate
+SYN-0671,24,16,37,14,23,Low
+SYN-0672,8,23,91,20,35,Moderate
+SYN-0673,1,0,13,5,5,Low
+SYN-0674,5,72,51,46,41,Moderate
+SYN-0675,10,91,7,70,42,Moderate
+SYN-0676,16,22,63,20,30,Moderate
+SYN-0677,51,2,60,11,33,Moderate
+SYN-0678,89,89,54,81,79,Critical
+SYN-0679,8,59,92,50,50,High
+SYN-0680,4,30,98,26,38,Moderate
+SYN-0681,63,84,18,78,60,High
+SYN-0682,44,57,74,53,57,High
+SYN-0683,58,39,82,43,56,High
+SYN-0684,17,64,57,53,46,Moderate
+SYN-0685,69,32,93,42,60,High
+SYN-0686,14,44,28,29,28,Moderate
+SYN-0687,18,20,72,24,33,Moderate
+SYN-0688,20,61,66,56,49,Moderate
+SYN-0689,65,6,23,23,31,Moderate
+SYN-0690,54,24,88,39,52,High
+SYN-0691,47,42,36,37,41,Moderate
+SYN-0692,38,24,61,31,39,Moderate
+SYN-0693,37,55,75,57,55,High
+SYN-0694,2,15,24,4,11,Low
+SYN-0695,76,85,65,78,76,Critical
+SYN-0696,32,35,95,31,48,Moderate
+SYN-0697,40,9,94,11,40,Moderate
+SYN-0698,6,3,44,2,14,Low
+SYN-0699,73,10,91,24,52,High
+SYN-0700,50,17,0,24,24,Low
+SYN-0701,34,47,25,46,37,Moderate
+SYN-0702,9,80,79,53,53,High
+SYN-0703,69,97,20,87,67,High
+SYN-0704,58,63,51,67,59,High
+SYN-0705,17,61,1,49,30,Moderate
+SYN-0706,15,58,68,43,45,Moderate
+SYN-0707,53,85,36,82,63,High
+SYN-0708,66,71,51,66,64,High
+SYN-0709,65,91,87,75,79,Critical
+SYN-0710,89,68,93,77,82,Critical
+SYN-0711,7,62,32,48,35,Moderate
+SYN-0712,27,42,67,42,44,Moderate
+SYN-0713,65,85,99,78,81,Critical
+SYN-0714,16,34,33,25,27,Moderate
+SYN-0715,17,20,41,19,24,Low
+SYN-0716,46,70,72,67,63,High
+SYN-0717,61,2,12,19,26,Moderate
+SYN-0718,4,24,66,15,27,Moderate
+SYN-0719,4,90,70,57,53,High
+SYN-0720,95,32,46,45,57,High
+SYN-0721,60,49,60,49,55,High
+SYN-0722,41,17,31,23,29,Moderate
+SYN-0723,19,5,69,17,28,Moderate
+SYN-0724,64,94,89,83,82,Critical
+SYN-0725,67,94,2,78,60,High
+SYN-0726,45,14,85,31,44,Moderate
+SYN-0727,80,79,89,81,82,Critical
+SYN-0728,77,88,5,90,64,High
+SYN-0729,63,37,62,48,53,High
+SYN-0730,41,67,58,64,56,High
+SYN-0731,76,5,75,31,49,Moderate
+SYN-0732,70,71,42,67,63,High
+SYN-0733,99,21,72,48,63,High
+SYN-0734,46,98,71,85,73,High
+SYN-0735,42,35,53,32,41,Moderate
+SYN-0736,6,84,88,59,57,High
+SYN-0737,89,79,98,87,88,Critical
+SYN-0738,50,83,66,69,66,High
+SYN-0739,24,14,78,9,32,Moderate
+SYN-0740,15,44,62,27,36,Moderate
+SYN-0741,32,77,57,68,57,High
+SYN-0742,88,65,84,67,77,Critical
+SYN-0743,32,8,75,8,32,Moderate
+SYN-0744,84,53,31,59,58,High
+SYN-0745,17,8,49,17,23,Low
+SYN-0746,75,77,82,71,76,Critical
+SYN-0747,15,70,63,58,49,Moderate
+SYN-0748,63,81,9,73,56,High
+SYN-0749,14,92,53,63,53,High
+SYN-0750,99,96,49,100,86,Critical
+SYN-0751,42,53,20,55,42,Moderate
+SYN-0752,45,60,34,62,49,Moderate
+SYN-0753,58,78,35,68,59,High
+SYN-0754,43,44,53,40,45,Moderate
+SYN-0755,69,8,79,28,48,Moderate
+SYN-0756,80,7,15,28,35,Moderate
+SYN-0757,12,43,83,33,42,Moderate
+SYN-0758,62,12,61,19,41,Moderate
+SYN-0759,41,22,42,21,32,Moderate
+SYN-0760,81,79,83,80,81,Critical
+SYN-0761,77,57,39,71,61,High
+SYN-0762,7,82,56,60,49,Moderate
+SYN-0763,83,19,90,39,60,High
+SYN-0764,18,18,48,18,26,Moderate
+SYN-0765,6,33,80,20,34,Moderate
+SYN-0766,19,93,41,65,52,High
+SYN-0767,17,16,56,8,25,Moderate
+SYN-0768,89,65,41,74,68,High
+SYN-0769,27,54,3,42,31,Moderate
+SYN-0770,21,70,59,47,48,Moderate
+SYN-0771,78,73,70,78,75,Critical
+SYN-0772,94,67,27,71,66,High
+SYN-0773,53,63,7,65,46,Moderate
+SYN-0774,93,52,58,70,69,High
+SYN-0775,62,25,3,29,31,Moderate
+SYN-0776,31,44,76,48,49,Moderate
+SYN-0777,38,40,11,42,33,Moderate
+SYN-0778,9,16,49,11,21,Low
+SYN-0779,40,80,46,75,58,High
+SYN-0780,11,10,11,9,10,Low
+SYN-0781,74,1,3,16,26,Moderate
+SYN-0782,3,58,48,46,37,Moderate
+SYN-0783,42,0,96,7,38,Moderate
+SYN-0784,69,23,76,43,54,High
+SYN-0785,67,13,80,30,49,Moderate
+SYN-0786,31,27,12,28,25,Moderate
+SYN-0787,63,76,68,69,69,High
+SYN-0788,7,48,63,39,38,Moderate
+SYN-0789,36,51,32,41,40,Moderate
+SYN-0790,46,22,1,23,24,Low
+SYN-0791,6,66,36,44,36,Moderate
+SYN-0792,54,50,55,59,54,High
+SYN-0793,51,14,98,30,49,Moderate
+SYN-0794,47,21,7,26,26,Moderate
+SYN-0795,55,2,77,11,38,Moderate
+SYN-0796,55,10,53,17,36,Moderate
+SYN-0797,96,57,74,70,76,Critical
+SYN-0798,75,36,22,40,45,Moderate
+SYN-0799,98,71,57,74,76,Critical
+SYN-0800,19,38,41,31,32,Moderate
+SYN-0801,20,60,45,52,43,Moderate
+SYN-0802,95,81,62,92,83,Critical
+SYN-0803,79,23,43,43,49,Moderate
+SYN-0804,75,54,24,65,55,High
+SYN-0805,91,36,69,56,65,High
+SYN-0806,64,65,6,68,51,High
+SYN-0807,48,47,49,55,49,Moderate
+SYN-0808,33,44,68,39,46,Moderate
+SYN-0809,46,68,42,63,54,High
+SYN-0810,14,73,16,47,36,Moderate
+SYN-0811,73,5,5,29,30,Moderate
+SYN-0812,28,25,2,30,21,Low
+SYN-0813,98,17,48,48,55,High
+SYN-0814,23,19,38,22,26,Moderate
+SYN-0815,58,60,5,57,45,Moderate
+SYN-0816,44,59,14,59,43,Moderate
+SYN-0817,27,48,18,38,32,Moderate
+SYN-0818,92,37,9,49,49,Moderate
+SYN-0819,92,58,22,64,60,High
+SYN-0820,24,88,93,67,66,High
+SYN-0821,67,11,62,33,45,Moderate
+SYN-0822,14,54,36,50,37,Moderate
+SYN-0823,6,39,10,30,20,Low
+SYN-0824,82,67,53,76,70,High
+SYN-0825,60,55,20,57,48,Moderate
+SYN-0826,41,51,50,43,46,Moderate
+SYN-0827,56,72,90,69,71,High
+SYN-0828,65,84,70,83,75,Critical
+SYN-0829,37,99,36,78,60,High
+SYN-0830,80,95,89,96,89,Critical
+SYN-0831,13,78,48,66,49,Moderate
+SYN-0832,72,69,47,67,64,High
+SYN-0833,48,2,100,16,43,Moderate
+SYN-0834,65,28,61,34,49,Moderate
+SYN-0835,64,26,100,38,58,High
+SYN-0836,3,68,43,55,40,Moderate
+SYN-0837,73,42,31,50,50,High
+SYN-0838,31,20,34,19,27,Moderate
+SYN-0839,22,45,23,32,30,Moderate
+SYN-0840,71,5,4,20,28,Moderate
+SYN-0841,96,18,80,37,61,High
+SYN-0842,4,55,77,36,41,Moderate
+SYN-0843,4,60,13,41,28,Moderate
+SYN-0844,20,6,1,10,10,Low
+SYN-0845,40,60,12,51,40,Moderate
+SYN-0846,22,99,83,75,67,High
+SYN-0847,29,44,21,44,34,Moderate
+SYN-0848,100,2,51,26,48,Moderate
+SYN-0849,74,100,85,96,88,Critical
+SYN-0850,19,4,3,12,10,Low
+SYN-0851,10,86,81,59,57,High
+SYN-0852,50,79,69,65,65,High
+SYN-0853,31,57,24,48,39,Moderate
+SYN-0854,77,25,94,32,59,High
+SYN-0855,7,22,32,9,17,Low
+SYN-0856,44,99,71,74,70,High
+SYN-0857,83,78,1,78,60,High
+SYN-0858,17,44,88,32,44,Moderate
+SYN-0859,10,31,71,24,33,Moderate
+SYN-0860,0,68,24,49,33,Moderate
+SYN-0861,99,2,22,33,42,Moderate
+SYN-0862,42,59,79,57,58,High
+SYN-0863,6,29,88,14,34,Moderate
+SYN-0864,6,6,65,3,20,Low
+SYN-0865,65,22,66,31,48,Moderate
+SYN-0866,53,23,10,28,30,Moderate
+SYN-0867,53,13,54,22,37,Moderate
+SYN-0868,73,84,40,87,70,High
+SYN-0869,5,62,83,43,46,Moderate
+SYN-0870,7,87,92,62,59,High
+SYN-0871,60,74,95,71,74,High
+SYN-0872,36,89,97,72,72,High
+SYN-0873,12,98,17,76,48,Moderate
+SYN-0874,95,41,98,62,76,Critical
+SYN-0875,44,20,84,19,43,Moderate
+SYN-0876,29,69,53,52,50,High
+SYN-0877,71,36,24,45,45,Moderate
+SYN-0878,55,35,49,48,47,Moderate
+SYN-0879,77,12,83,24,52,High
+SYN-0880,73,92,25,89,69,High
+SYN-0881,38,8,84,15,37,Moderate
+SYN-0882,21,93,45,67,54,High
+SYN-0883,66,36,64,37,52,High
+SYN-0884,94,73,33,80,71,High
+SYN-0885,64,50,76,54,62,High
+SYN-0886,84,27,81,41,60,High
+SYN-0887,0,82,97,58,56,High
+SYN-0888,100,79,99,88,92,Critical
+SYN-0889,97,39,0,52,49,Moderate
+SYN-0890,73,41,78,43,60,High
+SYN-0891,73,12,58,26,45,Moderate
+SYN-0892,84,5,5,23,32,Moderate
+SYN-0893,9,90,38,67,48,Moderate
+SYN-0894,90,54,76,60,72,High
+SYN-0895,20,19,70,18,32,Moderate
+SYN-0896,62,73,95,77,76,Critical
+SYN-0897,23,28,44,26,30,Moderate
+SYN-0898,1,78,95,52,54,High
+SYN-0899,48,78,19,63,51,High
+SYN-0900,76,81,84,83,81,Critical
+SYN-0901,77,62,6,65,53,High
+SYN-0902,30,54,23,39,36,Moderate
+SYN-0903,70,5,16,26,31,Moderate
+SYN-0904,91,66,19,74,63,High
+SYN-0905,24,24,57,24,32,Moderate
+SYN-0906,81,45,3,62,49,Moderate
+SYN-0907,100,0,30,32,44,Moderate
+SYN-0908,94,11,39,33,47,Moderate
+SYN-0909,73,43,88,52,65,High
+SYN-0910,67,80,85,79,77,Critical
+SYN-0911,37,93,31,80,58,High
+SYN-0912,12,89,69,71,57,High
+SYN-0913,52,26,97,37,54,High
+SYN-0914,94,59,49,71,69,High
+SYN-0915,36,44,23,44,36,Moderate
+SYN-0916,12,41,83,32,41,Moderate
+SYN-0917,71,89,94,75,82,Critical
+SYN-0918,46,29,27,35,35,Moderate
+SYN-0919,35,93,27,74,55,High
+SYN-0920,30,98,67,71,64,High
+SYN-0921,72,20,77,34,53,High
+SYN-0922,22,52,72,46,47,Moderate
+SYN-0923,40,31,66,35,43,Moderate
+SYN-0924,84,4,93,28,55,High
+SYN-0925,82,66,90,69,77,Critical
+SYN-0926,41,82,74,72,66,High
+SYN-0927,72,79,77,79,76,Critical
+SYN-0928,80,77,5,81,61,High
+SYN-0929,42,80,3,76,49,Moderate
+SYN-0930,77,26,99,45,63,High
+SYN-0931,19,39,16,26,25,Moderate
+SYN-0932,34,79,19,66,48,Moderate
+SYN-0933,22,29,1,25,19,Low
+SYN-0934,96,32,58,46,60,High
+SYN-0935,94,99,89,100,95,Critical
+SYN-0936,72,63,63,62,66,High
+SYN-0937,33,54,59,52,49,Moderate
+SYN-0938,7,63,17,44,31,Moderate
+SYN-0939,28,38,47,36,37,Moderate
+SYN-0940,70,60,28,55,54,High
+SYN-0941,86,96,6,92,70,High
+SYN-0942,18,78,89,68,61,High
+SYN-0943,57,57,57,64,58,High
+SYN-0944,7,57,53,49,39,Moderate
+SYN-0945,76,82,65,79,75,Critical
+SYN-0946,78,32,53,46,54,High
+SYN-0947,65,77,12,77,57,High
+SYN-0948,69,14,47,33,43,Moderate
+SYN-0949,14,25,77,19,34,Moderate
+SYN-0950,77,49,53,53,59,High
+SYN-0951,68,72,36,69,61,High
+SYN-0952,65,28,43,43,46,Moderate
+SYN-0953,87,33,3,42,43,Moderate
+SYN-0954,94,93,7,98,73,High
+SYN-0955,94,17,63,41,56,High
+SYN-0956,58,69,39,68,58,High
+SYN-0957,94,93,10,100,74,High
+SYN-0958,95,34,75,60,68,High
+SYN-0959,29,86,88,76,67,High
+SYN-0960,39,80,42,66,55,High
+SYN-0961,92,62,55,79,73,High
+SYN-0962,46,29,32,26,34,Moderate
+SYN-0963,31,83,55,70,58,High
+SYN-0964,14,21,11,20,16,Low
+SYN-0965,34,75,2,57,41,Moderate
+SYN-0966,69,21,18,36,38,Moderate
+SYN-0967,77,87,63,90,79,Critical
+SYN-0968,80,24,87,32,58,High
+SYN-0969,62,94,17,78,62,High
+SYN-0970,26,73,39,51,46,Moderate
+SYN-0971,27,39,71,29,41,Moderate
+SYN-0972,5,5,74,13,24,Low
+SYN-0973,87,41,16,54,51,High
+SYN-0974,27,41,51,38,39,Moderate
+SYN-0975,56,15,12,31,30,Moderate
+SYN-0976,42,9,76,26,39,Moderate
+SYN-0977,23,5,71,5,27,Moderate
+SYN-0978,11,34,34,23,25,Moderate
+SYN-0979,82,98,62,98,84,Critical
+SYN-0980,5,69,58,46,42,Moderate
+SYN-0981,11,33,2,26,17,Low
+SYN-0982,19,89,22,60,45,Moderate
+SYN-0983,18,5,5,14,11,Low
+SYN-0984,38,78,67,69,61,High
+SYN-0985,51,58,69,63,60,High
+SYN-0986,38,54,45,48,46,Moderate
+SYN-0987,53,81,18,67,54,High
+SYN-0988,36,21,9,21,22,Low
+SYN-0989,41,14,84,17,40,Moderate
+SYN-0990,91,29,74,54,64,High
+SYN-0991,9,50,45,32,33,Moderate
+SYN-0992,28,80,88,57,62,High
+SYN-0993,61,89,90,73,78,Critical
+SYN-0994,29,93,54,81,62,High
+SYN-0995,3,75,27,54,37,Moderate
+SYN-0996,45,91,23,73,57,High
+SYN-0997,59,90,94,80,80,Critical
+SYN-0998,17,90,54,64,54,High
+SYN-0999,73,33,95,51,64,High
+SYN-1000,11,2,75,-1,22,Low
+
+=== END FILE ===
+
+=== FILE: data/datasets/recommendation_examples.csv ===
+pattern,educational_recommendation
+High sharing exposure,Review optional data sharing and remove categories that are not needed.
+Weak account controls,Enable MFA where available and use unique passwords.
+Unclear purpose,Record a clear purpose and periodically review whether it remains necessary.
+Public profile exposure,Review profile visibility and remove information that does not need to be public.
+Unreviewed permissions,Review app permissions and revoke access that is no longer required.
+Low observed risk,Continue periodic reviews; a low score is not a guarantee of safety.
+
+=== END FILE ===
+
+=== FILE: data/demo-store.json ===
+[
+  {
+    "id": "demo-1",
+    "category": "Contact information",
+    "service": "Sample learning portal",
+    "purpose": "Account communication",
+    "shared": true,
+    "protection": "MFA enabled",
+    "createdAt": "2026-11-12"
+  },
+  {
+    "id": "demo-2",
+    "category": "Location preference",
+    "service": "Sample map app",
+    "purpose": "Local recommendations",
+    "shared": true,
+    "protection": "Permission review needed",
+    "createdAt": "2026-11-18"
+  },
+  {
+    "id": "demo-3",
+    "category": "Profile details",
+    "service": "Sample community forum",
+    "purpose": "Public profile",
+    "shared": false,
+    "protection": "Visibility limited",
+    "createdAt": "2026-11-22"
+  }
+]
+=== END FILE ===
+
+=== FILE: database/schema.sql ===
+-- Proposed PostgreSQL schema for the next development phase.
+-- Apply only after reviewing constraints, migrations and access-control design.
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+CREATE TABLE app_users (
+  user_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  email TEXT UNIQUE NOT NULL,
+  display_name TEXT,
+  role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user','org_admin','platform_admin')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE data_inventory (
+  inventory_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
+  data_category TEXT NOT NULL,
+  service_label TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  sharing_status BOOLEAN NOT NULL DEFAULT false,
+  protection_note TEXT NOT NULL DEFAULT 'Not reviewed',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_inventory_user ON data_inventory(user_id);
+
+CREATE TABLE assessments (
+  assessment_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
+  risk_score NUMERIC(5,2) NOT NULL CHECK (risk_score BETWEEN 0 AND 100),
+  risk_level TEXT NOT NULL CHECK (risk_level IN ('Low','Moderate','High','Critical')),
+  formula_version TEXT NOT NULL DEFAULT 'v1',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_assessments_user_date ON assessments(user_id, created_at DESC);
+
+CREATE TABLE assessment_factors (
+  factor_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  assessment_id UUID NOT NULL REFERENCES assessments(assessment_id) ON DELETE CASCADE,
+  factor_name TEXT NOT NULL,
+  factor_score NUMERIC(5,2) NOT NULL CHECK (factor_score BETWEEN 0 AND 100),
+  explanation TEXT NOT NULL
+);
+
+CREATE TABLE recommendations (
+  recommendation_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  assessment_id UUID NOT NULL REFERENCES assessments(assessment_id) ON DELETE CASCADE,
+  recommendation_text TEXT NOT NULL,
+  priority TEXT NOT NULL DEFAULT 'normal',
+  status TEXT NOT NULL DEFAULT 'open'
+);
+
+CREATE TABLE consent_records (
+  consent_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
+  purpose TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('granted','withdrawn','not_required')),
+  policy_version TEXT,
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE audit_events (
+  event_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES app_users(user_id) ON DELETE SET NULL,
+  event_type TEXT NOT NULL,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+=== END FILE ===
+
+=== FILE: docs/AI_STUDIO_BUILD_PROMPT.md ===
+# Google AI Studio Build Prompt – PrivacyShield
+
+Build and refine a full-stack web application named **PrivacyShield – AI-Powered Digital Identity and Privacy Protection Platform**.
+
+## Product goal
+Create an accessible, privacy-first dashboard that helps users organize generic personal-data categories, understand privacy settings and receive educational recommendations. This is an academic prototype. It must use synthetic data only and must not request actual passwords, government ID numbers, bank details, private keys or identity documents.
+
+## Preserve the supplied architecture
+- React + TypeScript frontend.
+- Node.js + Express + TypeScript server.
+- Server-side Gemini API integration only.
+- Explainable weighted rule-based assessment.
+- Synthetic CSV datasets in `data/datasets/`.
+- Optional Python scikit-learn experiment in `ml/`.
+
+Inspect the existing files before changing them. Do not replace the project with a static mockup. Keep the current working features and API contracts unless a change is necessary; explain any API changes.
+
+## Required application screens
+1. Overview dashboard with privacy score, inventory count, risk level and recommendations.
+2. Personal data inventory with add, view and delete actions.
+3. Privacy assessment with factor-level explanations and score history.
+4. AI privacy education assistant.
+5. Reports page with printable summary.
+6. Settings and data-control page.
+
+## Functional requirements
+- Add, list, update and delete inventory records.
+- Run a deterministic assessment using transparent scoring weights.
+- Explain each factor contributing to the score.
+- Show recommendations linked to the factor that triggered them.
+- Use Gemini only from server-side code; read `GEMINI_API_KEY` from server secrets.
+- Validate request bodies and enforce reasonable length limits.
+- Do not send raw inventory fields or sensitive content to Gemini. Send only aggregated, non-identifying assessment context when needed.
+- Add a clear AI disclaimer and a clear statement that scores are educational indicators, not breach predictions or legal advice.
+- Provide a visible synthetic-demo-data banner.
+- Add tests for input validation, score boundaries and cross-user access once authentication is introduced.
+
+## Security and privacy requirements
+- Never expose API keys in browser code.
+- Do not store plaintext passwords or authentication secrets.
+- Do not claim that the app detects identity theft, data breaches or dark-web exposure.
+- Do not scrape accounts, collect data from third-party services or attempt unauthorized access.
+- Use generic synthetic records in all seed data.
+- Minimize logging and redact personal data.
+- If document upload is added, validate type and size, encrypt before storage, isolate keys in a managed KMS and implement access checks. For this academic MVP, prefer not to accept identity documents.
+- Clearly label any feature that is only a prototype.
+
+## UI direction
+Use a polished dark navy and teal cybersecurity SaaS interface. Keep the interface responsive, accessible, readable and suitable for a final-year project demonstration. Use clear charts, concise cards, good empty states and useful error messages. Do not use fake security alerts or fake breach claims.
+
+## Deliverables
+- Working frontend and server.
+- Clean, typed code.
+- README with setup instructions.
+- `.env.example` only; never create a real secret.
+- Synthetic dataset documentation.
+- Unit tests and a short test report.
+- Architecture and ER diagrams in Mermaid.
+- Final verification: run type-check/build, fix errors and summarize what was tested and what remains incomplete.
+
+Build the application incrementally. First inspect the repository, then report the implementation plan, then make changes in small verifiable steps.
+
+=== END FILE ===
+
+=== FILE: docs/AI_STUDIO_FOLLOWUP_PROMPTS.md ===
+# Follow-up prompts for Google AI Studio
+
+Use one prompt at a time and review the diff after each change.
+
+## 1. Improve persistence
+Replace the demo JSON store with PostgreSQL. Add migrations, parameterized queries, per-user ownership checks, indexes and tests. Do not claim production readiness without access-control tests.
+
+## 2. Add authentication safely
+Implement a reputable authentication provider or audited authentication library. Add MFA, secure cookies, CSRF protection where applicable, session expiry and rate limiting. Never invent a custom password-storage algorithm.
+
+## 3. Improve assessment explainability
+Show the exact input factors, weights, formula and recommendation trigger. Add unit tests for boundary values and make clear the score is not a validated security rating.
+
+## 4. Add privacy policy summarization
+Allow users to paste public policy text manually. Summarize only the supplied text, cite the relevant sections by heading or paragraph, identify uncertainty and avoid legal conclusions. Do not crawl sites or access user accounts.
+
+## 5. Add reports
+Generate a downloadable PDF containing assessment date, inputs summarized by category, score formula, factor scores, recommendations and limitations. Exclude secrets and raw sensitive values.
+
+## 6. Add accessibility
+Check keyboard navigation, focus indicators, contrast, semantic labels, responsive layout and screen-reader announcements.
+
+## 7. Add testing
+Create unit and integration tests for API validation, assessment scoring, authorization, deletion, error handling and AI-service failure. Add a concise test report with actual results only.
+
+## 8. Final review
+Review the entire project for exposed secrets, sensitive logging, missing authorization, unsafe file handling, dependency risks and misleading security claims. Fix confirmed issues and list anything that remains.
+
+=== END FILE ===
+
+=== FILE: docs/IMPLEMENTATION_NOTES.md ===
+# Implementation notes
+
+## Assessment formula
+The demo API calculates:
+R = 0.30E + 0.25S + 0.25P + 0.20C
+where E is sharing exposure, S is protection-control weakness, P is purpose clarity concern,
+and C is a combined control-gap indicator. Inputs are normalized to 0–100.
+
+Suggested labels: Low 0–24, Moderate 25–49, High 50–74, Critical 75–100.
+These are project-defined thresholds, not an industry standard.
+
+## What is implemented in this starter
+- React dashboard and navigation.
+- Add inventory record form.
+- Express API for inventory, assessment and assistant.
+- Deterministic scoring and explanatory factors.
+- Optional Gemini assistant endpoint.
+- Synthetic CSV dataset and Python ML training baseline.
+- JSON persistence for local demonstration only.
+
+## What is not production-ready
+- Full user authentication and per-user authorization.
+- PostgreSQL runtime integration (schema is supplied as a design starting point).
+- Encrypted document upload and managed key lifecycle.
+- Full audit retention and deletion workflow.
+- Independent security review.
+- Real-world validated model and labeled data.
+
+## Evaluation suggestions
+For academic evaluation, report dataset generation method, class distribution, train/test split,
+random seed, confusion matrix, precision, recall and F1. Since labels are formula-derived,
+explain that the ML model is learning the synthetic labeling rule.
+
+=== END FILE ===
+
+=== FILE: docs/PROJECT_REPORT_OUTLINE.md ===
+# BE CSE project report outline
+
+1. Introduction and motivation
+2. Problem statement
+3. Objectives and scope
+4. Literature survey
+5. Existing system and limitations
+6. Proposed system
+7. Software Requirements Specification
+8. System architecture
+9. Database design and ER diagram
+10. Module design
+11. Implementation details
+12. Privacy risk scoring methodology
+13. Dataset description and synthetic data generation
+14. Model training and evaluation (clearly state synthetic-label limitation)
+15. Application testing and security verification
+16. Results and screenshots
+17. Limitations
+18. Future enhancements
+19. Startup feasibility and business model
+20. Conclusion and references
+
+=== END FILE ===
+
+=== FILE: index.html ===
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#101827" />
+    <meta name="description" content="PrivacyShield privacy risk awareness and management demo." />
+    <title>PrivacyShield</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/client/src/main.tsx"></script>
+  </body>
+</html>
+=== END FILE ===
+
+=== FILE: ml/requirements.txt ===
+pandas>=2.2
+scikit-learn>=1.5
+joblib>=1.4
+
+=== END FILE ===
+
+=== FILE: ml/train_model.py ===
+"""
+Optional research baseline for the BE CSE report.
+The running web app uses an explainable rule-based score. This script trains
+a RandomForest baseline on synthetic rows for experimentation only.
+Do not interpret synthetic-data metrics as real-world performance.
+"""
+from pathlib import Path
+import pandas as pd
+from sklearn.model_selection import train_test_split
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import classification_report, confusion_matrix
+import joblib
+
+ROOT = Path(__file__).resolve().parents[1]
+csv_path = ROOT / "data" / "datasets" / "privacy_risk_synthetic.csv"
+df = pd.read_csv(csv_path)
+features = ["exposure", "control_weakness", "purpose_concern", "control_gap"]
+X, y = df[features], df["risk_label"]
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.25, random_state=42, stratify=y
+)
+model = RandomForestClassifier(n_estimators=150, max_depth=6, random_state=42, class_weight="balanced")
+model.fit(X_train, y_train)
+pred = model.predict(X_test)
+print(classification_report(y_test, pred))
+print("Confusion matrix:\\n", confusion_matrix(y_test, pred))
+out = ROOT / "ml" / "privacy_risk_model.joblib"
+joblib.dump(model, out)
+print(f"Saved model to {out}")
+
+=== END FILE ===
+
+=== FILE: package.json ===
+{
+  "name": "privacyshield-ai-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:server": "tsx watch server/index.ts",
+    "dev:client": "vite --host 0.0.0.0",
+    "build": "tsc -b && vite build",
+    "start": "tsx server/index.ts",
+    "ml:train": "python ml/train_model.py"
+  },
+  "dependencies": {
+    "@google/genai": "^1.11.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.5",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "tsx": "^4.19.2",
+    "typescript": "~5.7.2",
+    "vite": "^6.0.7"
+  }
+}
+=== END FILE ===
+
+=== FILE: server/index.ts ===
+import "dotenv/config";
+import express from "express";
+import cors from "cors";
+import fs from "node:fs";
+import path from "node:path";
+import { GoogleGenAI } from "@google/genai";
+import { z } from "zod";
+
+const app = express();
+const PORT = Number(process.env.PORT || 8787);
+app.use(cors());
+app.use(express.json({ limit: "1mb" }));
+
+type InventoryItem = {
+  id: string; category: string; service: string; purpose: string;
+  shared: boolean; protection: string; createdAt: string;
+};
+const dataDir = path.resolve("data");
+const storePath = path.join(dataDir, "demo-store.json");
+fs.mkdirSync(dataDir, { recursive: true });
+const seed: InventoryItem[] = [
+  { id: "demo-1", category: "Contact information", service: "Sample learning portal", purpose: "Account communication", shared: true, protection: "MFA enabled", createdAt: "2026-11-12" },
+  { id: "demo-2", category: "Location preference", service: "Sample map app", purpose: "Local recommendations", shared: true, protection: "Permission review needed", createdAt: "2026-11-18" },
+  { id: "demo-3", category: "Profile details", service: "Sample community forum", purpose: "Public profile", shared: false, protection: "Visibility limited", createdAt: "2026-11-22" }
+];
+function readItems(): InventoryItem[] {
+  try { return JSON.parse(fs.readFileSync(storePath, "utf8")); }
+  catch { fs.writeFileSync(storePath, JSON.stringify(seed, null, 2)); return seed; }
+}
+function writeItems(items: InventoryItem[]) { fs.writeFileSync(storePath, JSON.stringify(items, null, 2)); }
+
+const itemSchema = z.object({
+  id: z.string().min(1), category: z.string().min(1).max(100),
+  service: z.string().min(1).max(150), purpose: z.string().min(1).max(300),
+  shared: z.boolean(), protection: z.string().max(100),
+  createdAt: z.string().optional()
+});
+
+app.get("/api/health", (_req, res) => res.json({ status: "ok", app: "PrivacyShield demo API" }));
+app.get("/api/inventory", (_req, res) => res.json({ items: readItems() }));
+app.post("/api/inventory", (req, res) => {
+  const parsed = itemSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Invalid inventory record", details: parsed.error.flatten() });
+  const items = readItems();
+  items.unshift({ ...parsed.data, createdAt: parsed.data.createdAt || new Date().toISOString().slice(0, 10) });
+  writeItems(items);
+  return res.status(201).json({ item: parsed.data });
+});
+app.delete("/api/inventory/:id", (req, res) => {
+  const items = readItems();
+  const next = items.filter(x => x.id !== req.params.id);
+  writeItems(next);
+  return res.json({ deleted: next.length !== items.length });
+});
+
+const assessmentSchema = z.object({
+  inventory: z.array(itemSchema).max(500)
+});
+function scoreInventory(items: InventoryItem[]) {
+  const count = Math.max(items.length, 1);
+  const sharedRatio = items.filter(x => x.shared).length / count;
+  const weakProtection = items.filter(x => /not reviewed|permission review needed/i.test(x.protection)).length / count;
+  const vaguePurpose = items.filter(x => x.purpose.trim().length < 8).length / count;
+  const exposure = Math.round(sharedRatio * 100);
+  const controls = Math.round(weakProtection * 100);
+  const purpose = Math.round(vaguePurpose * 100);
+  const controlGap = Math.round(Math.min(100, weakProtection * 80 + sharedRatio * 20));
+  const score = Math.round(0.30 * exposure + 0.25 * controls + 0.25 * purpose + 0.20 * controlGap);
+  const level = score >= 75 ? "Critical" : score >= 50 ? "High" : score >= 25 ? "Moderate" : "Low";
+  const recommendations: string[] = [];
+  if (sharedRatio > 0.4) recommendations.push("Review which services genuinely need each shared data category; remove optional sharing where it is not needed.");
+  if (weakProtection > 0) recommendations.push("Review account protection and app permissions; enable MFA where available.");
+  if (vaguePurpose > 0) recommendations.push("Write a clear purpose for each inventory record and periodically check whether that purpose is still necessary.");
+  if (!recommendations.length) recommendations.push("Continue reviewing permissions and account security periodically; keep only the data records needed for your purposes.");
+  recommendations.push("Use unique passwords with a trusted password manager; never record passwords in this inventory.");
+  const factors = [
+    { name: "Sharing exposure", score: exposure, explanation: `${items.filter(x => x.shared).length} of ${items.length} records are marked as shared.` },
+    { name: "Protection control gaps", score: controls, explanation: `${items.filter(x => /not reviewed|permission review needed/i.test(x.protection)).length} records need a protection review.` },
+    { name: "Purpose clarity", score: purpose, explanation: `${items.filter(x => x.purpose.trim().length < 8).length} records have a short or unclear purpose.` },
+    { name: "Combined control gap", score: controlGap, explanation: "A simple weighted indicator combining sharing and protection review status." }
+  ];
+  return { id: crypto.randomUUID(), score, level, createdAt: new Date().toISOString(), factors, recommendations };
+}
+app.post("/api/assessments", (req, res) => {
+  const parsed = assessmentSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Invalid assessment input" });
+  return res.json({ assessment: scoreInventory(parsed.data.inventory) });
+});
+
+app.post("/api/assistant", async (req, res) => {
+  const question = String(req.body?.question || "").trim().slice(0, 1200);
+  if (!question) return res.status(400).json({ error: "Enter a question." });
+  if (!process.env.GEMINI_API_KEY) {
+    return res.json({ answer: "Gemini is not configured yet. Add GEMINI_API_KEY to the server environment. Meanwhile: review app permissions, share only necessary information, enable MFA, use unique passwords, and read privacy notices before sharing personal data." });
+  }
+  try {
+    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+    const result = await ai.models.generateContent({
+      model: "gemini-2.5-flash",
+      contents: `You are PrivacyShield, a privacy education assistant. Give concise, practical, age-appropriate general guidance. Do not ask for passwords, government ID numbers, bank details, private keys, or other sensitive personal data. Do not claim to detect a breach or provide legal advice. If the user includes sensitive information, advise them not to share it and do not repeat it. Question: ${question}`
+    });
+    return res.json({ answer: result.text || "I could not generate an answer. Please try again." });
+  } catch (error) {
+    console.error("Gemini request failed", error);
+    return res.status(502).json({ error: "AI assistant is temporarily unavailable. Check the server-side Gemini configuration." });
+  }
+});
+
+app.listen(PORT, "0.0.0.0", () => console.log(`PrivacyShield API running on ${PORT}`));
+
+=== END FILE ===
+
+=== FILE: tsconfig.json ===
+{
+  "compilerOptions": {
+    "target": "ES2022", "useDefineForClassFields": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"], "module": "ESNext",
+    "skipLibCheck": true, "moduleResolution": "Bundler",
+    "allowImportingTsExtensions": true, "resolveJsonModule": true,
+    "isolatedModules": true, "noEmit": true, "jsx": "react-jsx",
+    "strict": true, "noUnusedLocals": false, "noUnusedParameters": false
+  },
+  "include": ["client/src", "server"]
+}
+=== END FILE ===
+
+=== FILE: vite.config.ts ===
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+export default defineConfig({
+  plugins: [react()],
+  server: { port: 5173, proxy: { "/api": "http://localhost:8787" } }
+});
+=== END FILE ===

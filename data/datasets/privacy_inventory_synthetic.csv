@@ -1,0 +1,7 @@
+record_id,data_category,sample_service,purpose,sharing_status,protection_note
+INV-SYN-001,Contact information,Sample education portal,Account communication,Yes,MFA enabled
+INV-SYN-002,Location preference,Sample map application,Local recommendations,Yes,Permission review needed
+INV-SYN-003,Profile details,Sample community forum,Public profile,No,Visibility limited
+INV-SYN-004,Device information,Sample device utility,Device compatibility,Yes,Not reviewed
+INV-SYN-005,Purchase preference,Sample shopping demo,Personalized recommendations,No,Not applicable
+INV-SYN-006,Communication preference,Sample newsletter,Newsletter delivery,Yes,Unsubscribe option available
